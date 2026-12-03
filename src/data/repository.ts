@@ -3,9 +3,9 @@ import type { NewShift, NewTipEntry, Shift, TipEntry, TipEntryListItem, TillSnap
 /**
  * Persistence boundary for Till.
  *
- * Screens talk only to this interface. The current implementations are
- * on-device (SQLite, with a localStorage fallback on web). A future sync
- * backend can implement the same methods without changing the UI.
+ * Screens talk only to this interface. The on-device book is SQLite, with a
+ * localStorage fallback on web. When Supabase is configured, a synced
+ * repository keeps that book as the offline cache and pushes it to the cloud.
  */
 export interface TillRepository {
   listShifts(): Promise<Shift[]>;
