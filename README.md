@@ -19,18 +19,24 @@ Copy `.env.example` to `.env`. These are the only keys the app reads. Restart Me
 
 Without the Clerk key the app shows a setup screen instead of the book. Without the Supabase URL and key, sign-in still works and the book stays on the device.
 
+Local Metro reads `.env`. An EAS build does not upload that file. The same three names have to exist as EAS environment variables for the `development`, `preview`, and `production` environments. The commands are in [Ship to TestFlight](#ship-to-testflight). Use visibility `plaintext`. These are publishable keys and the app reads them in JavaScript. Visibility `secret` is not inlined into the client bundle. Never commit a real key, and never put a Clerk secret key or a Supabase service role key in `EXPO_PUBLIC_*`.
+
 ### 1. Create the Clerk application
 
 1. Create an application at [dashboard.clerk.com](https://dashboard.clerk.com).
 2. Under **User & authentication → Email**, enable email address, password, and email verification code.
 3. Under **SSO connections** (or **Social connections**), enable **Google** and **Apple**.
    - Google: use Clerk's shared credentials for development, or add your own OAuth client. Production needs a Google Cloud OAuth client (Web client id and secret in Clerk).
-   - Apple: enable the Apple connection. For a development build or App Store build, add the iOS app on Clerk's **Native applications** page (Team ID + bundle id `com.till.closeout`) and turn on Sign in with Apple for that App ID. Web Apple sign-in uses the Services ID and key from the Apple Developer account.
-4. Open **Native applications** and enable the **Native API**. Add the iOS bundle id `com.till.closeout` and the Android package `com.till.closeout` before a production build.
-5. Add redirect URLs under **Configure → Paths** (or **Account Portal → Redirect URLs**):
-   - Web dev: `http://localhost:43123/sso-callback` and `http://localhost:43123/`
-   - Dev build / production: `till://sso-callback`
-   - Expo Go uses an `exp://` redirect. If Google or Apple returns to the browser instead of the app, copy the redirect Expo reports and allowlist that exact URL.
+   - Apple: enable the Apple connection. Continue with Apple in the app is Clerk's in-app browser flow (`oauth_apple`), not a native `ASAuthorization` button. On a production Clerk instance that flow still needs the Services ID and key from the Apple Developer account, and the instance needs a domain even when there is no website.
+4. Open **Native applications** and enable the **Native API** on the instance you ship. Development and production are separate, so a TestFlight build against the production instance needs the production toggle on. Add the iOS app with:
+   - Bundle ID `com.effinrich.till`. That string is only `expo.ios.bundleIdentifier` in `app.json`. Change it there, then use the new value in Apple and Clerk.
+   - Team ID: the App ID Prefix shown on that identifier in the Apple Developer portal. It is usually the 10-character Team ID.
+   Turn on Sign in with Apple for that App ID. The app config sets `ios.usesAppleSignIn` and the `expo-apple-authentication` plugin, which is what EAS uses to turn the capability on. The `@clerk/expo` plugin writes the same entitlement. If a build fails because the profile lacks it, enable Sign in with Apple on the identifier and build again.
+   Add the Android package `com.till.closeout` before an Android build.
+5. Allow the OAuth redirect. The app scheme is `till` (`expo.scheme`). Native Google and Apple sign-in call `AuthSession.makeRedirectUri({ path: "sso-callback" })`, which is `till://sso-callback` in a development build or a store build. Allowlist that exact URL in both places:
+   - **Native applications → Allowlist for mobile SSO redirect**
+   - **Configure → Paths** (or **Account Portal → Redirect URLs**)
+   Web dev also needs `http://localhost:43123/sso-callback` and `http://localhost:43123/`. Expo Go uses an `exp://` redirect. If Google or Apple returns to the browser instead of the app, copy the redirect Expo reports and allowlist that exact URL.
 6. Copy the publishable key into `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY`.
 
 On iOS and Android, Google and Apple open an in-app browser (`useSSO`). On the web they use a full-page redirect, because the SQLite headers (`Cross-Origin-Opener-Policy: same-origin`) would otherwise sever the OAuth popup from this window. Email and password, and email codes, are custom screens in the app.
@@ -95,7 +101,7 @@ The app is served at [http://localhost:43123](http://localhost:43123).
 ### Expo Go
 
 ```bash
-bunx expo start
+bunx expo start --go
 ```
 
 Scan the QR code with Expo Go for SDK 58. Logging, shifts, summaries, and receipt photos work. The first receipt read downloads an English OCR model. After that, the model is cached. The book is on the phone even when the network drops, and it syncs when Supabase is configured.
@@ -105,10 +111,74 @@ Scan the QR code with Expo Go for SDK 58. Logging, shifts, summaries, and receip
 Apple Vision needs a development build. Expo Go does not include that native module.
 
 ```bash
-bunx expo run:ios
+bun run ios
 ```
 
-That command needs macOS and Xcode. In the dev build, scanning uses Apple Vision offline and falls back to Tesseract if Vision cannot read the photo. The same module uses ML Kit on Android.
+That script runs `expo run:ios`. It needs macOS and Xcode, and it installs a development client. `bun run android` runs `expo run:android` the same way. The iOS dev client can also be built in the cloud with `bunx eas-cli build --platform ios --profile development`. Expo Go is `bunx expo start --go`. With `expo-dev-client` installed, `bunx expo start` opens a development build. In the dev build, scanning uses Apple Vision offline and falls back to Tesseract if Vision cannot read the photo. `expo-text-extractor` is an autolinked Expo module (Apple Vision on iOS, ML Kit on Android) and does not ship a config plugin. The production build compiles it through autolinking.
+
+## Ship to TestFlight
+
+Run these on your machine, logged into the Expo account `effinrich`. TestFlight takes a store build. `bunx eas-cli build --platform ios` uses the `production` profile when you leave off `--profile`. That profile is store distribution, bumps the iOS build number from EAS (`cli.appVersionSource` is `remote`), and loads the `production` environment variables. Bun is the package manager on every profile (`bun` in `eas.json`, and `bun.lock` in the repo).
+
+The iOS bundle id is `com.effinrich.till`. Change `expo.ios.bundleIdentifier` in `app.json` if it should be something else, then use that same string for the Apple App ID and the Clerk iOS app. The Expo project is already linked: `extra.eas.projectId` in `app.json` is the id `eas init` wrote. Leave that value as it is.
+
+1. Install dependencies and log in to Expo.
+
+```bash
+bun install
+bunx eas-cli login
+```
+
+2. The project id is already in `app.json`. Run this only if `extra.eas.projectId` is missing:
+
+```bash
+bunx eas-cli init
+```
+
+3. Create the three public keys in each EAS environment. Replace the placeholders with your own values. Do not commit them. Visibility has to be `plaintext` so the client bundle can read them. `eas env:create` is still accepted. Current EAS CLI prints that it is deprecated and that `eas env:set` takes the same flags.
+
+```bash
+# development
+bunx eas-cli env:create --environment development --name EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY --value "pk_test_replace_me" --visibility plaintext
+bunx eas-cli env:create --environment development --name EXPO_PUBLIC_SUPABASE_URL --value "https://your-project-ref.supabase.co" --visibility plaintext
+bunx eas-cli env:create --environment development --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value "your-anon-or-publishable-key" --visibility plaintext
+
+# preview
+bunx eas-cli env:create --environment preview --name EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY --value "pk_test_replace_me" --visibility plaintext
+bunx eas-cli env:create --environment preview --name EXPO_PUBLIC_SUPABASE_URL --value "https://your-project-ref.supabase.co" --visibility plaintext
+bunx eas-cli env:create --environment preview --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value "your-anon-or-publishable-key" --visibility plaintext
+
+# production (this is what the TestFlight build embeds)
+bunx eas-cli env:create --environment production --name EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY --value "pk_live_replace_me" --visibility plaintext
+bunx eas-cli env:create --environment production --name EXPO_PUBLIC_SUPABASE_URL --value "https://your-project-ref.supabase.co" --visibility plaintext
+bunx eas-cli env:create --environment production --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value "your-anon-or-publishable-key" --visibility plaintext
+```
+
+Use the same value in more than one environment by repeating `--environment`, if one Clerk app and one Supabase project back all three. Confirm production before building:
+
+```bash
+bunx eas-cli env:list --environment production
+```
+
+4. Build the iOS app.
+
+```bash
+bunx eas-cli build --platform ios
+```
+
+The first build asks you to sign in with the Apple Developer account. Let EAS create the distribution certificate and the App Store provisioning profile, and accept Sign in with Apple when it offers to enable that capability. The account holder has to have accepted the latest Apple Developer Program agreement, or Apple rejects the signing step.
+
+5. Upload that build to App Store Connect.
+
+```bash
+bunx eas-cli submit --platform ios
+```
+
+Choose the build from the previous step. The first submit asks for an Apple ID or an App Store Connect API key. It can create the App Store Connect record for `com.effinrich.till`. Do not put an App Store Connect app id in `eas.json` until you have one. `submit.production` is empty so the CLI asks on your machine.
+
+6. Add the internal tester. After Apple finishes processing the build, open [App Store Connect](https://appstoreconnect.apple.com) → Till → **TestFlight** → **Internal Testing**. Create an internal group if you need one, then add the tester. An internal tester has to already be a user on the App Store Connect team (**Users and Access**) before that list shows them. They install Till from the TestFlight app on the phone. Internal testing does not go through Beta App Review.
+
+`ios.config.usesNonExemptEncryption` is `false` (HTTPS only, through the system), so the build should not sit on Missing Compliance. Clerk still has to allow `till://sso-callback` and the bundle id before sign-in works in this build. That setup is in [Accounts and cloud sync](#accounts-and-cloud-sync).
 
 ## Demo data and the sample receipt
 

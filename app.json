@@ -2,6 +2,7 @@
   "expo": {
     "name": "Till",
     "slug": "till",
+    "owner": "effinrich",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -9,9 +10,15 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.till.closeout",
+      "bundleIdentifier": "com.effinrich.till",
+      "usesAppleSignIn": true,
+      "config": {
+        "usesNonExemptEncryption": false
+      },
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSCameraUsageDescription": "Till uses the camera to photograph receipts and read the bill and tip.",
+        "NSPhotoLibraryUsageDescription": "Till uses your photos so you can attach a receipt to a tip."
       }
     },
     "android": {
@@ -50,9 +57,18 @@
           "microphonePermission": false
         }
       ],
+      "expo-apple-authentication",
       "@clerk/expo",
       "expo-secure-store",
-      "expo-web-browser"
+      "expo-web-browser",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#F4EFE6",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true
