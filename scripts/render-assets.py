@@ -118,7 +118,8 @@ def render_mark(size: int, background: str | None) -> Image.Image:
 
 
 def render_icons() -> None:
-    icon = render_mark(1024, COPPER)
+    # RGB, no alpha channel. App Store rejects an iOS icon that still has one.
+    icon = render_mark(1024, COPPER).convert("RGB")
     icon.save(ROOT / "assets" / "icon.png", "PNG")
     render_mark(1024, None).save(ROOT / "assets" / "android-icon-foreground.png", "PNG")
     render_mark(1024, None).save(ROOT / "assets" / "splash-icon.png", "PNG")
