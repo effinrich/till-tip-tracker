@@ -1,31 +1,95 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AppState, Text, View } from "react-native";
 
-import { openRepository } from "@/data/openRepository";
+import { openLocalStore } from "@/data/openRepository";
 import type { TillRepository } from "@/data/repository";
+import { createSyncedRepository, type SyncSnapshot, type SyncedRepository } from "@/data/sync/syncedRepository";
+import { supabaseConfig } from "@/data/supabase/config";
+import { asTillSupabase, createSupabaseBook } from "@/data/supabase/book";
+import { createClerkSupabaseClient } from "@/data/supabase/client";
+import { OcrBridge } from "@/ocr/OcrBridge";
+
+export type SyncInfo = {
+  mode: "cloud" | "local-only";
+  pending: number;
+  heldCount: number;
+  offerUpload: boolean;
+  lastError: string | null;
+  lastSyncedAt: string | null;
+  flush: () => Promise<void>;
+  acceptUpload: () => Promise<void>;
+  declineUpload: () => Promise<void>;
+  uploadHeld: () => Promise<void>;
+};
 
 type Ready = {
   repo: TillRepository;
   revision: number;
   run: <T>(task: (repo: TillRepository) => Promise<T>) => Promise<T>;
+  sync: SyncInfo;
 };
 
 type DatabaseState =
   | { status: "loading" }
   | { status: "error"; message: string }
-  | { status: "ready"; repo: TillRepository };
+  | { status: "ready"; repo: TillRepository; cloud: SyncedRepository | null };
 
 const DatabaseContext = createContext<Ready | null>(null);
 
-export function DatabaseProvider({ children }: { children: ReactNode }) {
+const localSync = (flush: () => Promise<void> = async () => undefined): SyncInfo => ({
+  mode: "local-only",
+  pending: 0,
+  heldCount: 0,
+  offerUpload: false,
+  lastError: null,
+  lastSyncedAt: null,
+  flush,
+  acceptUpload: async () => undefined,
+  declineUpload: async () => undefined,
+  uploadHeld: async () => undefined,
+});
+
+export function DatabaseProvider({
+  userId,
+  getToken,
+  children,
+}: {
+  userId: string;
+  getToken: () => Promise<string | null>;
+  children: ReactNode;
+}) {
+  const getTokenRef = useRef(getToken);
+  useEffect(() => {
+    getTokenRef.current = getToken;
+  }, [getToken]);
   const [state, setState] = useState<DatabaseState>({ status: "loading" });
   const [revision, setRevision] = useState(0);
+  const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot | null>(null);
 
   useEffect(() => {
     let active = true;
-    openRepository()
-      .then((repo) => {
-        if (active) setState({ status: "ready", repo });
+    openLocalStore()
+      .then(async (store) => {
+        await store.adoptLegacy(userId);
+        const local = store.repoFor(userId);
+        const config = supabaseConfig();
+        if (!config) {
+          if (active) setState({ status: "ready", repo: local, cloud: null });
+          return;
+        }
+        const client = createClerkSupabaseClient(config.url, config.anonKey, () => getTokenRef.current());
+        const cloud = createSyncedRepository(local, createSupabaseBook(asTillSupabase(client), userId), store.syncStore, userId, {
+          onStatus: (snapshot) => {
+            if (active) setSyncSnapshot(snapshot);
+          },
+          onChange: () => {
+            if (active) setRevision((value) => value + 1);
+          },
+        });
+        await Promise.race([cloud.start(), new Promise((resolve) => setTimeout(resolve, 12_000))]);
+        if (!active) return;
+        setSyncSnapshot(cloud.status());
+        setState({ status: "ready", repo: cloud, cloud });
       })
       .catch((error: unknown) => {
         if (!active) return;
@@ -35,22 +99,52 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [userId]);
+
+  const cloud = state.status === "ready" ? state.cloud : null;
+
+  useEffect(() => {
+    if (!cloud) return;
+    const syncNow = () => {
+      void cloud.flush();
+    };
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "active") syncNow();
+    });
+    const target = globalThis as { addEventListener?: (type: string, listener: () => void) => void; removeEventListener?: (type: string, listener: () => void) => void };
+    target.addEventListener?.("focus", syncNow);
+    return () => {
+      subscription.remove();
+      target.removeEventListener?.("focus", syncNow);
+    };
+  }, [cloud]);
 
   const run = useCallback(
     async <T,>(task: (repo: TillRepository) => Promise<T>) => {
       if (state.status !== "ready") throw new Error("The till is still opening.");
       const result = await task(state.repo);
       setRevision((value) => value + 1);
+      if (state.cloud) void state.cloud.flush();
       return result;
     },
     [state],
   );
 
+  const sync = useMemo<SyncInfo>(() => {
+    if (!cloud || !syncSnapshot) return localSync();
+    return {
+      ...syncSnapshot,
+      flush: () => cloud.flush(),
+      acceptUpload: () => cloud.acceptUpload(),
+      declineUpload: () => cloud.declineUpload(),
+      uploadHeld: () => cloud.uploadHeld(),
+    };
+  }, [cloud, syncSnapshot]);
+
   const value = useMemo<Ready | null>(() => {
     if (state.status !== "ready") return null;
-    return { repo: state.repo, revision, run };
-  }, [state, revision, run]);
+    return { repo: state.repo, revision, run, sync };
+  }, [state, revision, run, sync]);
 
   if (state.status === "loading") {
     return (
@@ -72,7 +166,14 @@ export function DatabaseProvider({ children }: { children: ReactNode }) {
     );
   }
 
-  return <DatabaseContext.Provider value={value}>{children}</DatabaseContext.Provider>;
+  return (
+    <DatabaseContext.Provider value={value}>
+      <View className="flex-1">
+        <OcrBridge />
+        {children}
+      </View>
+    </DatabaseContext.Provider>
+  );
 }
 
 export function useDatabase(): Ready {

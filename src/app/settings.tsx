@@ -1,3 +1,4 @@
+import { useAuth, useUser } from "@clerk/expo";
 import { router } from "expo-router";
 import { useState } from "react";
 import { Text, View } from "react-native";
@@ -8,7 +9,9 @@ import { cloudOcrConfig, ocrPreference } from "@/ocr/config";
 import { Button, Card, Header, IconButton, Screen } from "@/components/ui";
 
 export default function SettingsScreen() {
-  const { run } = useDatabase();
+  const { run, sync } = useDatabase();
+  const { user } = useUser();
+  const { signOut } = useAuth();
   const [confirm, setConfirm] = useState<"demo" | "clear" | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -46,6 +49,16 @@ export default function SettingsScreen() {
     }
   }
 
+  const email = user?.primaryEmailAddress?.emailAddress ?? "";
+  const name = user?.fullName?.trim() || email || "Signed in";
+  const initial = (name.trim()[0] ?? "T").toUpperCase();
+  const synced = sync.mode === "cloud";
+
+  async function signOutAndClose() {
+    await Promise.race([sync.flush(), new Promise((resolve) => setTimeout(resolve, 4000))]);
+    await signOut();
+  }
+
   return (
     <Screen bottomInset>
       <Header
@@ -55,9 +68,32 @@ export default function SettingsScreen() {
       />
       <View className="gap-4">
         <Card>
+          <Text className="font-fraunces text-2xl text-ink">Account</Text>
+          <View className="mt-4 flex-row items-center gap-3">
+            <View className="h-12 w-12 items-center justify-center rounded-full bg-copper-soft">
+              <Text className="font-fraunces text-xl text-copper-dark">{initial}</Text>
+            </View>
+            <View className="flex-1">
+              <Text className="font-outfit-semibold text-base text-ink">{name}</Text>
+              {email && email !== name ? <Text className="font-outfit text-sm text-mute">{email}</Text> : null}
+            </View>
+          </View>
+          <Text className="mt-4 font-outfit text-sm leading-5 text-mute">{syncSummary(sync)}</Text>
+          {sync.lastError ? <Text className="mt-2 font-outfit text-sm text-danger">{sync.lastError}</Text> : null}
+          <View className="mt-4 gap-3">
+            {sync.lastError ? <Button label="Try syncing again" variant="secondary" onPress={() => void sync.flush()} /> : null}
+            {sync.heldCount > 0 ? (
+              <Button label="Upload the book kept on this device" variant="secondary" onPress={() => void sync.uploadHeld()} />
+            ) : null}
+            <Button label="Sign out" variant="danger" onPress={() => void signOutAndClose()} />
+          </View>
+        </Card>
+        <Card>
           <Text className="font-fraunces text-2xl text-ink">Demo week</Text>
           <Text className="mt-2 font-outfit text-base leading-6 text-mute">
-            Replaces everything on this device with a week of shifts at The Copper Tap and Halden Room. Useful for clicking through the book.
+            {synced
+              ? "Replaces the book on this device and in your account with a week of shifts at The Copper Tap and Halden Room."
+              : "Replaces everything on this device with a week of shifts at The Copper Tap and Halden Room. Useful for clicking through the book."}
           </Text>
           <View className="mt-4">
             <Button
@@ -87,8 +123,10 @@ export default function SettingsScreen() {
           </Text>
         </Card>
         <Card>
-          <Text className="font-fraunces text-2xl text-ink">Clear this device</Text>
-          <Text className="mt-2 font-outfit text-base leading-6 text-mute">Deletes shifts, checks, and receipt photos stored here.</Text>
+          <Text className="font-fraunces text-2xl text-ink">{synced ? "Clear the book" : "Clear this device"}</Text>
+          <Text className="mt-2 font-outfit text-base leading-6 text-mute">
+            {synced ? "Deletes shifts, checks, and receipt photos on this device and in your account." : "Deletes shifts, checks, and receipt photos stored here."}
+          </Text>
           <View className="mt-4">
             <Button
               label={confirm === "clear" ? "Delete everything" : "Clear all data"}
@@ -102,4 +140,21 @@ export default function SettingsScreen() {
       </View>
     </Screen>
   );
+}
+
+function syncSummary(sync: { mode: "cloud" | "local-only"; pending: number; lastSyncedAt: string | null; heldCount: number }): string {
+  if (sync.mode === "local-only") {
+    return "Cloud sync is off until EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY are set. The book stays on this device.";
+  }
+  if (sync.pending > 0) {
+    const noun = sync.pending === 1 ? "change is" : "changes are";
+    return `${sync.pending} ${noun} saved on this device and will upload when you're back online.`;
+  }
+  if (sync.heldCount > 0) {
+    return "Some of this device's shifts and checks stay here until you upload them.";
+  }
+  if (sync.lastSyncedAt) {
+    return `Synced ${new Date(sync.lastSyncedAt).toLocaleString()}.`;
+  }
+  return "This book syncs to your account.";
 }

@@ -1,7 +1,85 @@
 # Till - Tip Tracker
 
 
-A tip and sales book for servers and bartenders. Log cash and card tips, attach them to a shift, photograph a receipt, and close out the day. It runs in the browser and on iOS, and it keeps everything on the device. There is no account.
+A tip and sales book for servers and bartenders. Log cash and card tips, attach them to a shift, photograph a receipt, and close out the day. It runs in the browser and on iOS. Accounts are Clerk. The book syncs to Supabase and stays usable offline on the device.
+
+## Accounts and cloud sync
+
+Clerk signs people in. Supabase stores their shifts, checks, and receipt photos. The phone or browser keeps a local copy, so logging a tip still works with no connection. The first time someone signs in on a device that already has a book, Till asks whether to upload it.
+
+The official Expo SDK is `@clerk/expo` (Clerk Core 3). It replaced `@clerk/clerk-expo`, which does not support Expo SDK 58.
+
+Copy `.env.example` to `.env`. These are the only keys the app reads. Restart Metro after changing them. Do not commit `.env`, and do not put a Clerk secret key or a Supabase service role key in `EXPO_PUBLIC_*`.
+
+| Variable | Where it comes from |
+| --- | --- |
+| `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY` | Clerk Dashboard → API keys. `pk_test_...` or `pk_live_...`. |
+| `EXPO_PUBLIC_SUPABASE_URL` | Supabase Dashboard → Project Settings → Data API. `https://<project-ref>.supabase.co`. |
+| `EXPO_PUBLIC_SUPABASE_ANON_KEY` | The anon key, or the newer publishable key (`sb_publishable_...`). `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` is accepted as an alias. |
+
+Without the Clerk key the app shows a setup screen instead of the book. Without the Supabase URL and key, sign-in still works and the book stays on the device.
+
+### 1. Create the Clerk application
+
+1. Create an application at [dashboard.clerk.com](https://dashboard.clerk.com).
+2. Under **User & authentication → Email**, enable email address, password, and email verification code.
+3. Under **SSO connections** (or **Social connections**), enable **Google** and **Apple**.
+   - Google: use Clerk's shared credentials for development, or add your own OAuth client. Production needs a Google Cloud OAuth client (Web client id and secret in Clerk).
+   - Apple: enable the Apple connection. For a development build or App Store build, add the iOS app on Clerk's **Native applications** page (Team ID + bundle id `com.till.closeout`) and turn on Sign in with Apple for that App ID. Web Apple sign-in uses the Services ID and key from the Apple Developer account.
+4. Open **Native applications** and enable the **Native API**. Add the iOS bundle id `com.till.closeout` and the Android package `com.till.closeout` before a production build.
+5. Add redirect URLs under **Configure → Paths** (or **Account Portal → Redirect URLs**):
+   - Web dev: `http://localhost:43123/sso-callback` and `http://localhost:43123/`
+   - Dev build / production: `till://sso-callback`
+   - Expo Go uses an `exp://` redirect. If Google or Apple returns to the browser instead of the app, copy the redirect Expo reports and allowlist that exact URL.
+6. Copy the publishable key into `EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY`.
+
+On iOS and Android, Google and Apple open an in-app browser (`useSSO`). On the web they use a full-page redirect, because the SQLite headers (`Cross-Origin-Opener-Policy: same-origin`) would otherwise sever the OAuth popup from this window. Email and password, and email codes, are custom screens in the app.
+
+Sessions on a phone are stored with Clerk's `expo-secure-store` token cache (iOS Keychain, Android Keystore). On the web the same cache uses `localStorage`, because SecureStore is not available there.
+
+### 2. Connect Clerk to Supabase
+
+Use Clerk's native Supabase integration. Do not create a Clerk JWT template. That older integration is deprecated.
+
+1. In the Clerk Dashboard open [Connect with Supabase](https://dashboard.clerk.com/setup/supabase) and activate the integration. This adds `role: "authenticated"` to session tokens and shows your Clerk Frontend API domain, like `https://<your-instance>.clerk.accounts.dev`.
+2. In the Supabase Dashboard go to **Authentication → Sign In / Providers** (or **Third-party auth**), add **Clerk**, and paste that domain.
+3. For the Supabase CLI or local stack, set the same domain in `supabase/config.toml`:
+
+```toml
+[auth.third_party.clerk]
+enabled = true
+domain = "your-instance.clerk.accounts.dev"
+```
+
+The app passes the Clerk session token to supabase-js with the `accessToken` option (`session.getToken()` with no template). Supabase checks that JWT itself. Row Level Security reads the user id from `auth.jwt() ->> 'sub'`.
+
+### 3. Create the Supabase project and run migrations
+
+1. Create a project at [supabase.com](https://supabase.com).
+2. Copy the project URL and the anon or publishable key into `.env`.
+3. Apply `supabase/migrations/20261203120000_till_book.sql`.
+
+With the CLI, from this repo:
+
+```bash
+npx supabase link --project-ref <project-ref>
+npx supabase db push
+```
+
+Or paste the migration into the Supabase SQL editor and run it once.
+
+The migration creates `shifts`, `tip_entries`, and `receipts`. `user_id` defaults to the Clerk subject and policies limit every row to that id. Receipt photos go in a private Storage bucket named `receipts`, at `{clerk user id}/{entry id}.jpg`, with storage policies that only allow that folder.
+
+### 4. Run the app
+
+Set the three variables, then:
+
+```bash
+npm install
+npm run web
+```
+
+Sign up with email, or with Google or Apple. The book behind the sign-in screen is the same Today, Shifts, Summary, Scan, and tip-out flow as before. Settings shows the account and signs out.
 
 ## Run on the web
 
@@ -20,7 +98,7 @@ The app is served at [http://localhost:43123](http://localhost:43123).
 npx expo start
 ```
 
-Scan the QR code with Expo Go for SDK 58. Logging, shifts, summaries, and receipt photos work. The first receipt read downloads an English OCR model. After that, the model is cached. The photo and the amounts stay on the phone.
+Scan the QR code with Expo Go for SDK 58. Logging, shifts, summaries, and receipt photos work. The first receipt read downloads an English OCR model. After that, the model is cached. The book is on the phone even when the network drops, and it syncs when Supabase is configured.
 
 ### Development build
 
@@ -85,9 +163,13 @@ The parser lives in `src/ocr/parseReceipt.ts`. It looks for a subtotal (or the t
 
 ## Data
 
-`src/data/repository.ts` is the only persistence API the screens use. The default implementation is SQLite (`till.db`) through `expo-sqlite`, on web as well as iOS. Web SQLite needs `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`. The dev server sets those headers, and the Expo Router plugin in `app.json` sets them for hosting.
+`src/data/repository.ts` is the only persistence API the screens use. The on-device book is SQLite (`till.db`) through `expo-sqlite`, on web as well as iOS. Web SQLite needs `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`. The dev server sets those headers, and the Expo Router plugin in `app.json` sets them for hosting.
 
-If SQLite cannot open in the browser, the app uses the same repository interface over `localStorage`. A sync backend can implement `TillRepository` later without changing the screens.
+If SQLite cannot open in the browser, the app uses the same repository interface over `localStorage`.
+
+When the Supabase variables are set, `createSyncedRepository` keeps that local book as the cache. Reads come from the device. Writes land locally first, then an outbox uploads them and pulls everyone else's changes. Last write wins by `updated_at`. If the first pull finds rows that exist only on this device, Till asks before uploading them. Declining keeps those rows on the device; later edits, and new checks, still sync. The first account that signs in on a phone claims the pre-account book stored there.
+
+Receipt bytes are not stored in Postgres. The `receipts` table is metadata. The JPEG is in the private `receipts` bucket.
 
 Amounts are integer cents. A shift’s end time can pass midnight: it is stored as minutes after the start date’s midnight.
 
@@ -101,7 +183,8 @@ Amounts are integer cents. A shift’s end time can pass midnight: it is stored 
 
 ## Limitations
 
-- This environment is Linux, so the iOS app was not launched here. The Vision path is wired and typechecked; it runs in an iOS development build.
+- This environment is Linux, so the iOS app was not launched here. The Vision path and the Clerk native token cache are wired and typechecked; they run on a device. Sign-in against a live Clerk instance needs the keys above.
+- Google and Apple have to be enabled on the Clerk instance, and the redirect URLs have to be allowlisted, or those buttons return an error from Clerk.
 - The first OCR on web or in Expo Go needs a network connection to fetch the English model.
 - Receipt reading is English, and it expects a printed guest check rather than handwriting.
 - Tip percent is total tips divided by total sales for the period, not an average of each check’s percent.

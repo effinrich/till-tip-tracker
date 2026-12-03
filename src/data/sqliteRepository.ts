@@ -1,8 +1,10 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 
 import { createId } from "@/data/ids";
+import type { LocalStore } from "@/data/localStore";
 import type { TillRepository } from "@/data/repository";
-import { isRole, type Shift, type TipEntry, type TipEntryListItem, type TillSnapshot } from "@/data/types";
+import { parseSyncState, type SyncStore } from "@/data/sync/state";
+import { isRole, type Shift, type TipEntry, type TipEntryListItem } from "@/data/types";
 import { assertEntry, assertShift } from "@/data/validate";
 
 type ShiftRow = {
@@ -44,7 +46,8 @@ CREATE TABLE IF NOT EXISTS shifts (
   venue TEXT NOT NULL DEFAULT '',
   notes TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  user_id TEXT
 );
 CREATE TABLE IF NOT EXISTS tip_entries (
   id TEXT PRIMARY KEY NOT NULL,
@@ -58,11 +61,18 @@ CREATE TABLE IF NOT EXISTS tip_entries (
   receipt_base64 TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  user_id TEXT,
   FOREIGN KEY (shift_id) REFERENCES shifts(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS sync_state (
+  user_id TEXT PRIMARY KEY NOT NULL,
+  payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_entries_occurred ON tip_entries(occurred_at);
 CREATE INDEX IF NOT EXISTS idx_entries_shift ON tip_entries(shift_id);
 CREATE INDEX IF NOT EXISTS idx_shifts_date ON shifts(date);
+CREATE INDEX IF NOT EXISTS idx_shifts_user ON shifts(user_id);
+CREATE INDEX IF NOT EXISTS idx_entries_user ON tip_entries(user_id);
 `;
 
 function mapShift(row: ShiftRow): Shift {
@@ -103,25 +113,80 @@ function mapListItem(row: EntryRow): TipEntryListItem {
 
 export async function migrate(db: SQLiteDatabase): Promise<void> {
   await db.execAsync(SCHEMA);
+  await ensureColumn(db, "shifts", "user_id", "TEXT");
+  await ensureColumn(db, "tip_entries", "user_id", "TEXT");
 }
 
-export function createSqliteRepository(db: SQLiteDatabase): TillRepository {
+async function ensureColumn(db: SQLiteDatabase, table: "shifts" | "tip_entries", column: string, type: string): Promise<void> {
+  const rows = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`);
+  if (rows.some((row) => row.name === column)) return;
+  await db.execAsync(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+}
+
+export function createSqliteLocalStore(db: SQLiteDatabase): LocalStore {
+  return {
+    repoFor(userId) {
+      return createSqliteRepository(db, userId);
+    },
+    async adoptLegacy(userId) {
+      const shifts = await db.getAllAsync<ShiftRow>("SELECT * FROM shifts WHERE user_id IS NULL");
+      const entries = await db.getAllAsync<EntryRow>("SELECT * FROM tip_entries WHERE user_id IS NULL");
+      if (shifts.length === 0 && entries.length === 0) return { shifts: [], entries: [] };
+      await db.withTransactionAsync(async () => {
+        await db.runAsync("UPDATE shifts SET user_id = ? WHERE user_id IS NULL", userId);
+        await db.runAsync("UPDATE tip_entries SET user_id = ? WHERE user_id IS NULL", userId);
+      });
+      return { shifts: shifts.map(mapShift), entries: entries.map((row) => mapEntry(row, true)) };
+    },
+    syncStore: createSqliteSyncStore(db),
+  };
+}
+
+export function createSqliteSyncStore(db: SQLiteDatabase): SyncStore {
+  return {
+    async load(userId) {
+      const row = await db.getFirstAsync<{ payload: string }>("SELECT payload FROM sync_state WHERE user_id = ?", userId);
+      if (!row) return null;
+      return parseSyncState(row.payload, userId);
+    },
+    async save(state) {
+      await db.runAsync(
+        `INSERT INTO sync_state (user_id, payload) VALUES (?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET payload = excluded.payload`,
+        state.userId,
+        JSON.stringify(state),
+      );
+    },
+  };
+}
+
+export function createSqliteRepository(db: SQLiteDatabase, userId: string): TillRepository {
   return {
     async listShifts() {
-      const rows = await db.getAllAsync<ShiftRow>("SELECT * FROM shifts ORDER BY date DESC, start_minutes DESC");
+      const rows = await db.getAllAsync<ShiftRow>(
+        "SELECT * FROM shifts WHERE user_id = ? ORDER BY date DESC, start_minutes DESC",
+        userId,
+      );
       return rows.map(mapShift);
     },
     async getShift(id) {
-      const row = await db.getFirstAsync<ShiftRow>("SELECT * FROM shifts WHERE id = ?", id);
+      const row = await db.getFirstAsync<ShiftRow>("SELECT * FROM shifts WHERE id = ? AND user_id = ?", id, userId);
       return row ? mapShift(row) : null;
     },
     async createShift(input) {
       assertShift(input);
       const now = new Date().toISOString();
-      const shift: Shift = { id: createId(), ...input, venue: input.venue.trim(), notes: input.notes.trim(), createdAt: now, updatedAt: now };
+      const shift: Shift = {
+        id: createId(),
+        ...input,
+        venue: input.venue.trim(),
+        notes: input.notes.trim(),
+        createdAt: now,
+        updatedAt: now,
+      };
       await db.runAsync(
-        `INSERT INTO shifts (id, date, start_minutes, end_minutes, role, venue, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO shifts (id, date, start_minutes, end_minutes, role, venue, notes, created_at, updated_at, user_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         shift.id,
         shift.date,
         shift.startMinutes,
@@ -131,6 +196,7 @@ export function createSqliteRepository(db: SQLiteDatabase): TillRepository {
         shift.notes,
         shift.createdAt,
         shift.updatedAt,
+        userId,
       );
       return shift;
     },
@@ -140,7 +206,7 @@ export function createSqliteRepository(db: SQLiteDatabase): TillRepository {
       const result = await db.runAsync(
         `UPDATE shifts
          SET date = ?, start_minutes = ?, end_minutes = ?, role = ?, venue = ?, notes = ?, updated_at = ?
-         WHERE id = ?`,
+         WHERE id = ? AND user_id = ?`,
         input.date,
         input.startMinutes,
         input.endMinutes,
@@ -149,6 +215,7 @@ export function createSqliteRepository(db: SQLiteDatabase): TillRepository {
         input.notes.trim(),
         now,
         id,
+        userId,
       );
       if (result.changes === 0) throw new Error("That shift is no longer on this device.");
       const shift = await this.getShift(id);
@@ -157,8 +224,13 @@ export function createSqliteRepository(db: SQLiteDatabase): TillRepository {
     },
     async deleteShift(id) {
       await db.withTransactionAsync(async () => {
-        await db.runAsync("UPDATE tip_entries SET shift_id = NULL, updated_at = ? WHERE shift_id = ?", new Date().toISOString(), id);
-        await db.runAsync("DELETE FROM shifts WHERE id = ?", id);
+        await db.runAsync(
+          "UPDATE tip_entries SET shift_id = NULL, updated_at = ? WHERE shift_id = ? AND user_id = ?",
+          new Date().toISOString(),
+          id,
+          userId,
+        );
+        await db.runAsync("DELETE FROM shifts WHERE id = ? AND user_id = ?", id, userId);
       });
     },
     async listEntries() {
@@ -166,12 +238,14 @@ export function createSqliteRepository(db: SQLiteDatabase): TillRepository {
         `SELECT id, shift_id, occurred_at, sales_cents, cash_tip_cents, card_tip_cents, notes, ocr_text, created_at, updated_at,
                 CASE WHEN receipt_base64 IS NULL OR receipt_base64 = '' THEN 0 ELSE 1 END AS has_receipt
          FROM tip_entries
+         WHERE user_id = ?
          ORDER BY occurred_at DESC`,
+        userId,
       );
       return rows.map(mapListItem);
     },
     async getEntry(id) {
-      const row = await db.getFirstAsync<EntryRow>("SELECT * FROM tip_entries WHERE id = ?", id);
+      const row = await db.getFirstAsync<EntryRow>("SELECT * FROM tip_entries WHERE id = ? AND user_id = ?", id, userId);
       return row ? mapEntry(row, true) : null;
     },
     async createEntry(input) {
@@ -184,7 +258,7 @@ export function createSqliteRepository(db: SQLiteDatabase): TillRepository {
         createdAt: now,
         updatedAt: now,
       };
-      await insertEntry(db, entry);
+      await insertEntry(db, entry, userId);
       return entry;
     },
     async updateEntry(id, input) {
@@ -194,7 +268,7 @@ export function createSqliteRepository(db: SQLiteDatabase): TillRepository {
         `UPDATE tip_entries
          SET shift_id = ?, occurred_at = ?, sales_cents = ?, cash_tip_cents = ?, card_tip_cents = ?,
              notes = ?, ocr_text = ?, receipt_base64 = ?, updated_at = ?
-         WHERE id = ?`,
+         WHERE id = ? AND user_id = ?`,
         input.shiftId,
         input.occurredAt,
         input.salesCents,
@@ -205,6 +279,7 @@ export function createSqliteRepository(db: SQLiteDatabase): TillRepository {
         input.receiptBase64,
         now,
         id,
+        userId,
       );
       if (result.changes === 0) throw new Error("That check is no longer on this device.");
       const entry = await this.getEntry(id);
@@ -212,16 +287,16 @@ export function createSqliteRepository(db: SQLiteDatabase): TillRepository {
       return entry;
     },
     async deleteEntry(id) {
-      await db.runAsync("DELETE FROM tip_entries WHERE id = ?", id);
+      await db.runAsync("DELETE FROM tip_entries WHERE id = ? AND user_id = ?", id, userId);
     },
     async replaceAll(snapshot) {
       await db.withTransactionAsync(async () => {
-        await db.runAsync("DELETE FROM tip_entries");
-        await db.runAsync("DELETE FROM shifts");
+        await db.runAsync("DELETE FROM tip_entries WHERE user_id = ?", userId);
+        await db.runAsync("DELETE FROM shifts WHERE user_id = ?", userId);
         for (const shift of snapshot.shifts) {
           await db.runAsync(
-            `INSERT INTO shifts (id, date, start_minutes, end_minutes, role, venue, notes, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO shifts (id, date, start_minutes, end_minutes, role, venue, notes, created_at, updated_at, user_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             shift.id,
             shift.date,
             shift.startMinutes,
@@ -231,27 +306,28 @@ export function createSqliteRepository(db: SQLiteDatabase): TillRepository {
             shift.notes,
             shift.createdAt,
             shift.updatedAt,
+            userId,
           );
         }
         for (const entry of snapshot.entries) {
-          await insertEntry(db, entry);
+          await insertEntry(db, entry, userId);
         }
       });
     },
     async clearAll() {
       await db.withTransactionAsync(async () => {
-        await db.runAsync("DELETE FROM tip_entries");
-        await db.runAsync("DELETE FROM shifts");
+        await db.runAsync("DELETE FROM tip_entries WHERE user_id = ?", userId);
+        await db.runAsync("DELETE FROM shifts WHERE user_id = ?", userId);
       });
     },
   };
 }
 
-async function insertEntry(db: SQLiteDatabase, entry: TipEntry): Promise<void> {
+async function insertEntry(db: SQLiteDatabase, entry: TipEntry, userId: string): Promise<void> {
   await db.runAsync(
     `INSERT INTO tip_entries (
-      id, shift_id, occurred_at, sales_cents, cash_tip_cents, card_tip_cents, notes, ocr_text, receipt_base64, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      id, shift_id, occurred_at, sales_cents, cash_tip_cents, card_tip_cents, notes, ocr_text, receipt_base64, created_at, updated_at, user_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     entry.id,
     entry.shiftId,
     entry.occurredAt,
@@ -263,9 +339,6 @@ async function insertEntry(db: SQLiteDatabase, entry: TipEntry): Promise<void> {
     entry.receiptBase64,
     entry.createdAt,
     entry.updatedAt,
+    userId,
   );
-}
-
-export function toSnapshot(shifts: Shift[], entries: TipEntry[]): TillSnapshot {
-  return { shifts, entries };
 }

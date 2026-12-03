@@ -1,0 +1,222 @@
+import { describe, expect, it } from "vitest";
+
+import { createMemoryBook } from "@/data/localRepository";
+import type { CloudBook } from "@/data/sync/cloud";
+import { createSyncedRepository } from "@/data/sync/syncedRepository";
+import { createMemorySyncStore } from "@/data/sync/state";
+import type { NewShift, NewTipEntry, Shift, TillSnapshot, TipEntry } from "@/data/types";
+
+const shiftInput: NewShift = {
+  date: "2026-12-03",
+  startMinutes: 16 * 60,
+  endMinutes: 23 * 60,
+  role: "server",
+  venue: "The Copper Tap",
+  notes: "",
+};
+
+const entryInput: NewTipEntry = {
+  shiftId: null,
+  occurredAt: "2026-12-03T20:00:00.000Z",
+  salesCents: 3900,
+  cashTipCents: 0,
+  cardTipCents: 800,
+  notes: "Table 14",
+  ocrText: null,
+  receiptBase64: "aGVsbG8=",
+};
+
+function memoryCloud(initial: TillSnapshot = { shifts: [], entries: [] }): CloudBook & {
+  failNext(times?: number): void;
+  set(snapshot: TillSnapshot): void;
+  snapshot(): TillSnapshot;
+} {
+  let shifts = initial.shifts.map((shift) => ({ ...shift }));
+  let entries = initial.entries.map((entry) => ({ ...entry }));
+  let failures = 0;
+  const boom = () => {
+    if (failures > 0) {
+      failures -= 1;
+      throw new Error("offline");
+    }
+  };
+  return {
+    failNext(times = 1) {
+      failures = times;
+    },
+    set(snapshot: TillSnapshot) {
+      shifts = snapshot.shifts.map((shift) => ({ ...shift }));
+      entries = snapshot.entries.map((entry) => ({ ...entry }));
+    },
+    snapshot() {
+      return { shifts: shifts.map((shift) => ({ ...shift })), entries: entries.map((entry) => ({ ...entry })) };
+    },
+    async fetchAll() {
+      boom();
+      return this.snapshot();
+    },
+    async upsertShift(shift: Shift) {
+      boom();
+      shifts = [...shifts.filter((item) => item.id !== shift.id), { ...shift }];
+    },
+    async deleteShift(id: string) {
+      boom();
+      shifts = shifts.filter((item) => item.id !== id);
+      entries = entries.map((entry) => (entry.shiftId === id ? { ...entry, shiftId: null } : entry));
+    },
+    async upsertEntry(entry: TipEntry) {
+      boom();
+      entries = [...entries.filter((item) => item.id !== entry.id), { ...entry }];
+    },
+    async deleteEntry(id: string) {
+      boom();
+      entries = entries.filter((item) => item.id !== id);
+    },
+    async replaceAll(snapshot: TillSnapshot) {
+      boom();
+      shifts = snapshot.shifts.map((shift) => ({ ...shift }));
+      entries = snapshot.entries.map((entry) => ({ ...entry }));
+    },
+    async clearAll() {
+      boom();
+      shifts = [];
+      entries = [];
+    },
+  };
+}
+
+function bookFor(userId = "user_a") {
+  const store = createMemoryBook(null);
+  const local = store.repoFor(userId);
+  const cloud = memoryCloud();
+  const sync = createMemorySyncStore(null);
+  const repo = createSyncedRepository(local, cloud, sync, userId);
+  return { local, cloud, repo };
+}
+
+describe("synced repository", () => {
+  it("reads local data while the network is down and uploads it on the next flush", async () => {
+    const { cloud, repo } = bookFor();
+    cloud.failNext(5);
+    await repo.start();
+    const shift = await repo.createShift(shiftInput);
+    expect(await repo.listShifts()).toEqual([shift]);
+    expect(cloud.snapshot().shifts).toEqual([]);
+    expect(repo.status().pending).toBe(1);
+    expect(repo.status().lastError).toBe("offline");
+
+    cloud.failNext(0);
+    await repo.flush();
+    expect(cloud.snapshot().shifts.map((item) => item.id)).toEqual([shift.id]);
+    expect(repo.status().pending).toBe(0);
+    expect(repo.status().lastError).toBeNull();
+  });
+
+  it("offers to upload an existing local book and waits for a yes", async () => {
+    const { cloud, repo } = bookFor();
+    await repo.createShift(shiftInput);
+    await repo.start();
+    expect(repo.status().offerUpload).toBe(true);
+    expect(cloud.snapshot().shifts).toEqual([]);
+
+    await repo.acceptUpload();
+    expect(repo.status().offerUpload).toBe(false);
+    expect(cloud.snapshot().shifts).toHaveLength(1);
+  });
+
+  it("keeps a declined book on the device and still syncs new checks", async () => {
+    const { cloud, repo } = bookFor();
+    const existing = await repo.createShift(shiftInput);
+    await repo.start();
+    await repo.declineUpload();
+    expect(cloud.snapshot().shifts).toEqual([]);
+    expect(repo.status().heldCount).toBe(1);
+
+    const entry = await repo.createEntry({ ...entryInput, shiftId: null });
+    await repo.flush();
+    expect(cloud.snapshot().shifts).toEqual([]);
+    expect(cloud.snapshot().entries.map((item) => item.id)).toEqual([entry.id]);
+    expect(cloud.snapshot().entries[0]?.receiptBase64).toBe("aGVsbG8=");
+
+    await repo.createEntry({ ...entryInput, shiftId: existing.id, notes: "On the held shift" });
+    await repo.flush();
+    expect(cloud.snapshot().shifts.map((item) => item.id)).toEqual([existing.id]);
+  });
+
+  it("uploads a held shift after it is edited", async () => {
+    const { cloud, repo } = bookFor();
+    const existing = await repo.createShift(shiftInput);
+    await repo.start();
+    await repo.declineUpload();
+    await repo.updateShift(existing.id, { ...shiftInput, notes: "Section 4" });
+    await repo.flush();
+    expect(cloud.snapshot().shifts[0]?.notes).toBe("Section 4");
+    expect(repo.status().heldCount).toBe(0);
+  });
+
+  it("does not delete a never-uploaded row from the cloud when it is removed locally", async () => {
+    const { cloud, repo } = bookFor();
+    const existing = await repo.createShift(shiftInput);
+    await repo.start();
+    await repo.declineUpload();
+    await repo.deleteShift(existing.id);
+    await repo.flush();
+    expect(cloud.snapshot().shifts).toEqual([]);
+    expect(await repo.listShifts()).toEqual([]);
+  });
+
+  it("pulls a newer remote row and removes rows deleted on another device", async () => {
+    const { cloud, repo, local } = bookFor();
+    await repo.start();
+    const shift = await repo.createShift(shiftInput);
+    await repo.flush();
+    const remote = cloud.snapshot();
+    cloud.set({
+      shifts: [{ ...shift, venue: "Halden Room", updatedAt: "2099-01-01T00:00:00.000Z" }],
+      entries: remote.entries,
+    });
+    await repo.flush();
+    expect((await repo.listShifts())[0]?.venue).toBe("Halden Room");
+
+    cloud.set({ shifts: [], entries: [] });
+    await repo.flush();
+    expect(await local.listShifts()).toEqual([]);
+  });
+
+  it("replaces and clears the cloud book", async () => {
+    const { cloud, repo } = bookFor();
+    await repo.start();
+    await repo.createShift(shiftInput);
+    await repo.flush();
+    await repo.clearAll();
+    await repo.flush();
+    expect(cloud.snapshot()).toEqual({ shifts: [], entries: [] });
+
+    const replacement: TillSnapshot = {
+      shifts: [
+        {
+          id: "demo-shift",
+          ...shiftInput,
+          createdAt: "2026-12-03T16:00:00.000Z",
+          updatedAt: "2026-12-03T16:00:00.000Z",
+        },
+      ],
+      entries: [],
+    };
+    await repo.replaceAll(replacement);
+    await repo.flush();
+    expect(cloud.snapshot().shifts.map((item) => item.id)).toEqual(["demo-shift"]);
+  });
+
+  it("retries a failed upload without dropping the outbox", async () => {
+    const { cloud, repo } = bookFor();
+    await repo.start();
+    cloud.failNext(1);
+    await repo.createEntry(entryInput);
+    await repo.flush();
+    expect(repo.status().pending).toBe(1);
+    await repo.flush();
+    expect(repo.status().pending).toBe(0);
+    expect(cloud.snapshot().entries).toHaveLength(1);
+  });
+});
