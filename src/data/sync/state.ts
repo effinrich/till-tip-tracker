@@ -5,7 +5,10 @@ export type UploadDecision = "pending" | "accepted" | "declined" | "empty";
 export type SyncState = {
   userId: string;
   uploadDecision: UploadDecision;
-  /** Null until the first successful pull decides which local rows are not in the account yet. */
+  /** Rows already on the device when this account first opened the book. Null until that moment is recorded. */
+  legacyShiftIds: string[] | null;
+  legacyEntryIds: string[] | null;
+  /** Null until the first successful pull decides which legacy rows are not in the account yet. */
   offerShiftIds: string[] | null;
   offerEntryIds: string[] | null;
   heldShiftIds: string[];
@@ -25,6 +28,8 @@ export function freshSyncState(userId: string): SyncState {
   return {
     userId,
     uploadDecision: "pending",
+    legacyShiftIds: null,
+    legacyEntryIds: null,
     offerShiftIds: null,
     offerEntryIds: null,
     heldShiftIds: [],
@@ -50,6 +55,8 @@ export function normalizeSyncState(value: unknown, userId: string): SyncState {
   return {
     userId,
     uploadDecision: decision,
+    legacyShiftIds: nullableIds(record.legacyShiftIds),
+    legacyEntryIds: nullableIds(record.legacyEntryIds),
     offerShiftIds: nullableIds(record.offerShiftIds),
     offerEntryIds: nullableIds(record.offerEntryIds),
     heldShiftIds: stringList(record.heldShiftIds),

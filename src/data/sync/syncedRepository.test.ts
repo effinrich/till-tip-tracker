@@ -66,6 +66,7 @@ function memoryCloud(initial: TillSnapshot = { shifts: [], entries: [] }): Cloud
     },
     async upsertEntry(entry: TipEntry) {
       boom();
+      if (entry.shiftId && !shifts.some((item) => item.id === entry.shiftId)) throw new Error("shift missing");
       entries = [...entries.filter((item) => item.id !== entry.id), { ...entry }];
     },
     async deleteEntry(id: string) {
@@ -206,6 +207,77 @@ describe("synced repository", () => {
     await repo.replaceAll(replacement);
     await repo.flush();
     expect(cloud.snapshot().shifts.map((item) => item.id)).toEqual(["demo-shift"]);
+  });
+
+  it("uploads a queued replacement before adopting the remote book", async () => {
+    const { cloud, repo } = bookFor();
+    await repo.start();
+    const shift = await repo.createShift(shiftInput);
+    await repo.flush();
+    await repo.replaceAll({
+      shifts: [{ ...shift, id: "replacement", venue: "Replacement" }],
+      entries: [],
+    });
+    cloud.set({ shifts: [{ ...shift, id: "remote-only", venue: "Remote" }], entries: [] });
+    await repo.start();
+    expect((await repo.listShifts()).map((item) => item.id)).toEqual(["replacement"]);
+    expect(cloud.snapshot().shifts.map((item) => item.id)).toEqual(["replacement"]);
+  });
+
+  it("does not upload a pre-account edit before the offer is known", async () => {
+    const { cloud, repo } = bookFor();
+    const shift = await repo.createShift(shiftInput);
+    cloud.failNext(1);
+    await repo.start();
+    expect(repo.status().offerUpload).toBe(false);
+    await repo.updateShift(shift.id, { ...shiftInput, notes: "Still local" });
+    await repo.flush();
+    expect(repo.status().offerUpload).toBe(true);
+    expect(cloud.snapshot().shifts).toEqual([]);
+  });
+
+  it("keeps a new check with an offered shift until the upload is accepted", async () => {
+    const { cloud, repo } = bookFor();
+    const shift = await repo.createShift(shiftInput);
+    await repo.start();
+    await repo.createEntry({ ...entryInput, shiftId: shift.id });
+    await repo.flush();
+    expect(cloud.snapshot().entries).toEqual([]);
+    await repo.declineUpload();
+    expect(cloud.snapshot().shifts).toEqual([]);
+    expect(cloud.snapshot().entries).toEqual([]);
+    expect(repo.status().heldCount).toBe(2);
+  });
+
+  it("pulls after a rejected check upload without dropping the queued change", async () => {
+    const { cloud, repo } = bookFor();
+    await repo.start();
+    const shift = await repo.createShift(shiftInput);
+    await repo.flush();
+    cloud.set({ shifts: [], entries: [] });
+    await repo.createEntry({ ...entryInput, shiftId: shift.id });
+    await repo.flush();
+    expect(await repo.listShifts()).toEqual([]);
+    expect(cloud.snapshot().entries).toHaveLength(1);
+    expect(cloud.snapshot().entries[0]?.shiftId).toBeNull();
+  });
+
+  it("saves a shift while a pull is stalled", async () => {
+    const { cloud, repo } = bookFor();
+    let release: (snapshot: TillSnapshot) => void = () => undefined;
+    const original = cloud.fetchAll.bind(cloud);
+    cloud.fetchAll = () => new Promise((resolve) => {
+      release = resolve;
+    });
+    const syncing = repo.flush();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const saved = await Promise.race([
+      repo.createShift(shiftInput).then(() => "saved"),
+      new Promise((resolve) => setTimeout(() => resolve("blocked"), 50)),
+    ]);
+    expect(saved).toBe("saved");
+    release(await original());
+    await syncing;
   });
 
   it("retries a failed upload without dropping the outbox", async () => {

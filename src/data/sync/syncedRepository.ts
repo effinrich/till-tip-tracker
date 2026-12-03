@@ -4,7 +4,7 @@ import { mergeBooks, type MergeOptions } from "@/data/sync/merge";
 import { enqueue, type OutboxOp } from "@/data/sync/outbox";
 import { readSnapshot, sameSnapshot } from "@/data/sync/snapshot";
 import { freshSyncState, type SyncState, type SyncStore, type UploadDecision } from "@/data/sync/state";
-import type { NewShift, NewTipEntry, Shift, TipEntry } from "@/data/types";
+import type { NewShift, NewTipEntry, Shift, TillSnapshot, TipEntry } from "@/data/types";
 
 export type SyncSnapshot = {
   mode: "cloud";
@@ -39,14 +39,33 @@ export function createSyncedRepository(
   let state = freshSyncState(userId);
   let lastError: string | null = null;
   let tail: Promise<void> = Promise.resolve();
+  let flight: Promise<void> | null = null;
+  let again = false;
 
-  function exclusive<T>(task: () => Promise<T>): Promise<T> {
+  function localLock<T>(task: () => Promise<T>): Promise<T> {
     const run = tail.then(task, task);
     tail = run.then(
       () => undefined,
       () => undefined,
     );
     return run;
+  }
+
+  function scheduleSync(): Promise<void> {
+    again = true;
+    if (!flight) {
+      flight = (async () => {
+        try {
+          do {
+            again = false;
+            await runOnce();
+          } while (again);
+        } finally {
+          flight = null;
+        }
+      })();
+    }
+    return flight;
   }
 
   function status(): SyncSnapshot {
@@ -108,81 +127,142 @@ export function createSyncedRepository(
     };
   }
 
-  async function pull(): Promise<boolean> {
-    const remote = await cloud.fetchAll();
-    const localBook = await readSnapshot(local);
-    if (state.uploadDecision === "pending" && state.offerShiftIds === null) {
-      const remoteShiftIds = new Set(remote.shifts.map((shift) => shift.id));
-      const remoteEntryIds = new Set(remote.entries.map((entry) => entry.id));
-      state.offerShiftIds = localBook.shifts.filter((shift) => !remoteShiftIds.has(shift.id)).map((shift) => shift.id);
-      state.offerEntryIds = localBook.entries.filter((entry) => !remoteEntryIds.has(entry.id)).map((entry) => entry.id);
-      if (state.offerShiftIds.length === 0 && state.offerEntryIds.length === 0) state.uploadDecision = "empty";
-    }
-    const merged = mergeBooks(localBook, remote, mergeOptions());
-    state.lastSyncedAt = new Date().toISOString();
-    if (sameSnapshot(localBook, merged)) return false;
-    await local.replaceAll(merged);
-    return true;
+  async function pullRemote(): Promise<boolean> {
+    const cached = await localLock(() => readSnapshot(local));
+    const remote = await cloud.fetchAll(cached);
+    return localLock(async () => {
+      const localBook = await readSnapshot(local);
+      if (state.uploadDecision === "pending" && state.offerShiftIds === null) {
+        const localShiftIds = new Set(localBook.shifts.map((shift) => shift.id));
+        const localEntryIds = new Set(localBook.entries.map((entry) => entry.id));
+        const remoteShiftIds = new Set(remote.shifts.map((shift) => shift.id));
+        const remoteEntryIds = new Set(remote.entries.map((entry) => entry.id));
+        state.offerShiftIds = (state.legacyShiftIds ?? []).filter((id) => localShiftIds.has(id) && !remoteShiftIds.has(id));
+        state.offerEntryIds = (state.legacyEntryIds ?? []).filter((id) => localEntryIds.has(id) && !remoteEntryIds.has(id));
+        if (state.offerShiftIds.length === 0 && state.offerEntryIds.length === 0) state.uploadDecision = "empty";
+      }
+      const merged = mergeBooks(localBook, remote, mergeOptions());
+      state.lastSyncedAt = new Date().toISOString();
+      await saveState();
+      if (sameSnapshot(localBook, merged)) return false;
+      await local.replaceAll(merged);
+      return true;
+    });
   }
 
-  async function push() {
-    const runnable = runnableOps(state);
-    if (runnable.length === 0) return;
+  async function pushOutbox() {
+    const planned = await localLock(planLocked);
+    for (const item of planned) {
+      await sendPlanned(item);
+      await localLock(async () => {
+        if (!state.outbox.includes(item.op)) return;
+        state.outbox = state.outbox.filter((op) => op !== item.op);
+        if (item.kind === "clear-all" || item.kind === "replace-all") {
+          state.heldShiftIds = [];
+          state.heldEntryIds = [];
+        }
+        await saveState();
+      });
+    }
+  }
+
+  async function planLocked(): Promise<Planned[]> {
+    const parents = new Map((await local.listEntries()).map((entry) => [entry.id, entry.shiftId]));
+    const runnable = runnableOps(state, parents);
+    if (runnable.length === 0) return [];
     const full = runnable.filter((op) => op.kind === "replace-all" || op.kind === "clear-all");
     const ordered = full.length > 0 ? [full[full.length - 1]!] : [...runnable].sort((left, right) => rank(left) - rank(right));
+    const planned: Planned[] = [];
     for (const op of ordered) {
-      await applyOp(op);
-      state.outbox = state.outbox.filter((item) => item !== op);
-      await saveState();
+      if (op.kind === "clear-all") {
+        planned.push({ op, kind: "clear-all" });
+      } else if (op.kind === "replace-all") {
+        const snapshot = await readSnapshot(local);
+        const heldShifts = new Set(state.heldShiftIds);
+        const heldEntries = new Set(state.heldEntryIds);
+        planned.push({
+          op,
+          kind: "replace-all",
+          snapshot: {
+            shifts: snapshot.shifts.filter((shift) => !heldShifts.has(shift.id)),
+            entries: snapshot.entries.filter((entry) => !heldEntries.has(entry.id)),
+          },
+        });
+      } else if (op.kind === "delete-shift") {
+        planned.push({ op, kind: "delete-shift", id: op.shiftId });
+      } else if (op.kind === "delete-entry") {
+        planned.push({ op, kind: "delete-entry", id: op.entryId });
+      } else if (op.kind === "upsert-shift") {
+        const shift = await local.getShift(op.shiftId);
+        if (shift) planned.push({ op, kind: "upsert-shift", shift });
+      } else {
+        const entry = await local.getEntry(op.entryId);
+        if (entry) planned.push({ op, kind: "upsert-entry", entry });
+      }
     }
+    return planned;
   }
 
-  async function applyOp(op: OutboxOp) {
-    if (op.kind === "clear-all") {
+  async function sendPlanned(item: Planned) {
+    if (item.kind === "clear-all") {
       await cloud.clearAll();
-      state.heldShiftIds = [];
-      state.heldEntryIds = [];
       return;
     }
-    if (op.kind === "replace-all") {
-      const snapshot = await readSnapshot(local);
-      const heldShifts = new Set(state.heldShiftIds);
-      const heldEntries = new Set(state.heldEntryIds);
-      await cloud.replaceAll({
-        shifts: snapshot.shifts.filter((shift) => !heldShifts.has(shift.id)),
-        entries: snapshot.entries.filter((entry) => !heldEntries.has(entry.id)),
-      });
+    if (item.kind === "replace-all") {
+      await cloud.replaceAll(item.snapshot);
       return;
     }
-    if (op.kind === "delete-shift") {
-      await cloud.deleteShift(op.shiftId);
+    if (item.kind === "delete-shift") {
+      await cloud.deleteShift(item.id);
       return;
     }
-    if (op.kind === "delete-entry") {
-      await cloud.deleteEntry(op.entryId);
+    if (item.kind === "delete-entry") {
+      await cloud.deleteEntry(item.id);
       return;
     }
-    if (op.kind === "upsert-shift") {
-      const shift = await local.getShift(op.shiftId);
-      if (shift) await cloud.upsertShift(shift);
+    if (item.kind === "upsert-shift") {
+      await cloud.upsertShift(item.shift);
       return;
     }
-    const entry = await local.getEntry(op.entryId);
-    if (entry) await cloud.upsertEntry(entry);
+    await cloud.upsertEntry(item.entry);
   }
 
-  async function pushAndPull() {
-    try {
-      await push();
-      const changed = await pull();
-      lastError = null;
-      await saveState();
-      emit(changed);
-    } catch (error) {
-      lastError = error instanceof Error && error.message ? error.message : "Could not sync.";
-      await saveState();
-      emit(false);
+  async function runOnce() {
+    const message = (error: unknown) => (error instanceof Error && error.message ? error.message : "Could not sync.");
+    if (hasFull(state)) {
+      try {
+        await pushOutbox();
+      } catch (error) {
+        lastError = message(error);
+        await localLock(saveState);
+        emit(false);
+        return;
+      }
     }
+    let changed = false;
+    try {
+      changed = await pullRemote();
+    } catch (error) {
+      lastError = message(error);
+      await localLock(saveState);
+      emit(false);
+      return;
+    }
+    try {
+      await pushOutbox();
+      lastError = null;
+    } catch (error) {
+      lastError = message(error);
+      if (!hasFull(state)) {
+        try {
+          changed = (await pullRemote()) || changed;
+        } catch {
+          // Keep the upload error. The queued change is still in the outbox.
+        }
+      }
+    }
+    await localLock(saveState);
+    emit(changed);
   }
 
   async function queue(op: OutboxOp, decision?: UploadDecision) {
@@ -194,26 +274,22 @@ export function createSyncedRepository(
   const repo: SyncedRepository = {
     status,
     async start() {
-      await exclusive(async () => {
+      await localLock(async () => {
         state = (await syncStore.load(userId)) ?? freshSyncState(userId);
-        try {
-          const changed = await pull();
-          if (state.uploadDecision !== "pending") await push();
-          lastError = null;
+        if (state.legacyShiftIds === null || state.legacyEntryIds === null) {
+          const snapshot = await readSnapshot(local);
+          state.legacyShiftIds = snapshot.shifts.map((shift) => shift.id);
+          state.legacyEntryIds = snapshot.entries.map((entry) => entry.id);
           await saveState();
-          emit(changed);
-        } catch (error) {
-          lastError = error instanceof Error && error.message ? error.message : "Could not sync.";
-          await saveState();
-          emit(false);
         }
       });
+      await scheduleSync();
     },
     async flush() {
-      await exclusive(() => pushAndPull());
+      await scheduleSync();
     },
     async acceptUpload() {
-      await exclusive(async () => {
+      await localLock(async () => {
         const snapshot = await readSnapshot(local);
         state.uploadDecision = "accepted";
         state.heldShiftIds = [];
@@ -229,10 +305,10 @@ export function createSyncedRepository(
         await saveState();
         emit(false);
       });
-      await repo.flush();
+      await scheduleSync();
     },
     async declineUpload() {
-      await exclusive(async () => {
+      await localLock(async () => {
         const offerShifts = new Set(state.offerShiftIds ?? []);
         const offerEntries = new Set(state.offerEntryIds ?? []);
         state.heldShiftIds = [...offerShifts];
@@ -248,10 +324,10 @@ export function createSyncedRepository(
         await saveState();
         emit(false);
       });
-      await repo.flush();
+      await scheduleSync();
     },
     async uploadHeld() {
-      await exclusive(async () => {
+      await localLock(async () => {
         const snapshot = await readSnapshot(local);
         const heldShifts = new Set(state.heldShiftIds);
         const heldEntries = new Set(state.heldEntryIds);
@@ -266,18 +342,18 @@ export function createSyncedRepository(
         await saveState();
         emit(false);
       });
-      await repo.flush();
+      await scheduleSync();
     },
     listShifts: () => local.listShifts(),
     getShift: (id) => local.getShift(id),
     async createShift(input) {
-      return exclusive(() => writeShift(null, input));
+      return localLock(() => writeShift(null, input));
     },
     async updateShift(id, input) {
-      return exclusive(() => writeShift(id, input));
+      return localLock(() => writeShift(id, input));
     },
     async deleteShift(id) {
-      await exclusive(async () => {
+      await localLock(async () => {
         await local.deleteShift(id);
         if (state.heldShiftIds.includes(id)) {
           releaseHold("shift", id);
@@ -292,13 +368,13 @@ export function createSyncedRepository(
     listEntries: () => local.listEntries(),
     getEntry: (id) => local.getEntry(id),
     async createEntry(input) {
-      return exclusive(() => writeEntry(null, input));
+      return localLock(() => writeEntry(null, input));
     },
     async updateEntry(id, input) {
-      return exclusive(() => writeEntry(id, input));
+      return localLock(() => writeEntry(id, input));
     },
     async deleteEntry(id) {
-      await exclusive(async () => {
+      await localLock(async () => {
         await local.deleteEntry(id);
         if (state.heldEntryIds.includes(id)) {
           releaseHold("entry", id);
@@ -311,7 +387,7 @@ export function createSyncedRepository(
       });
     },
     async replaceAll(snapshot) {
-      await exclusive(async () => {
+      await localLock(async () => {
         await local.replaceAll(snapshot);
         state.heldShiftIds = [];
         state.heldEntryIds = [];
@@ -321,7 +397,7 @@ export function createSyncedRepository(
       });
     },
     async clearAll() {
-      await exclusive(async () => {
+      await localLock(async () => {
         await local.clearAll();
         state.heldShiftIds = [];
         state.heldEntryIds = [];
@@ -345,6 +421,14 @@ export function createSyncedRepository(
   async function writeEntry(id: string | null, input: NewTipEntry): Promise<TipEntry> {
     const entry = id ? await local.updateEntry(id, input) : await local.createEntry(input);
     releaseHold("entry", entry.id);
+    if (entry.shiftId && state.offerShiftIds?.includes(entry.shiftId)) {
+      const offered = new Set(state.offerEntryIds ?? []);
+      offered.add(entry.id);
+      state.offerEntryIds = [...offered];
+      state.outbox = state.outbox.filter((op) => !(op.kind === "upsert-entry" && op.entryId === entry.id));
+      await saveState();
+      return entry;
+    }
     if (entry.shiftId && state.heldShiftIds.includes(entry.shiftId)) {
       releaseHold("shift", entry.shiftId);
       state.outbox = enqueue(state.outbox, { kind: "upsert-shift", shiftId: entry.shiftId });
@@ -357,7 +441,29 @@ export function createSyncedRepository(
   return repo;
 }
 
-function runnableOps(state: SyncState): OutboxOp[] {
+type Planned =
+  | { op: OutboxOp; kind: "clear-all" }
+  | { op: OutboxOp; kind: "replace-all"; snapshot: TillSnapshot }
+  | { op: OutboxOp; kind: "delete-shift"; id: string }
+  | { op: OutboxOp; kind: "delete-entry"; id: string }
+  | { op: OutboxOp; kind: "upsert-shift"; shift: Shift }
+  | { op: OutboxOp; kind: "upsert-entry"; entry: TipEntry };
+
+function hasFull(state: SyncState): boolean {
+  return state.outbox.some((op) => op.kind === "replace-all" || op.kind === "clear-all");
+}
+
+function runnableOps(state: SyncState, parents: ReadonlyMap<string, string | null>): OutboxOp[] {
+  if (state.uploadDecision === "pending" && state.offerShiftIds === null) {
+    const legacyShifts = new Set(state.legacyShiftIds ?? []);
+    const legacyEntries = new Set(state.legacyEntryIds ?? []);
+    return state.outbox.filter((op) => {
+      if (op.kind === "replace-all" || op.kind === "clear-all") return true;
+      if ((op.kind === "upsert-shift" || op.kind === "delete-shift") && legacyShifts.has(op.shiftId)) return false;
+      if ((op.kind === "upsert-entry" || op.kind === "delete-entry") && legacyEntries.has(op.entryId)) return false;
+      return true;
+    });
+  }
   const pending = state.uploadDecision === "pending";
   const heldShifts = new Set(state.heldShiftIds);
   const heldEntries = new Set(state.heldEntryIds);
@@ -372,6 +478,9 @@ function runnableOps(state: SyncState): OutboxOp[] {
     if (op.kind === "upsert-entry" || op.kind === "delete-entry") {
       if (heldEntries.has(op.entryId)) return false;
       if (pending && offerEntries.has(op.entryId)) return false;
+      const parent = parents.get(op.entryId);
+      if (parent && heldShifts.has(parent)) return false;
+      if (pending && parent && offerShifts.has(parent)) return false;
     }
     return true;
   });

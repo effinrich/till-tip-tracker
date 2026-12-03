@@ -10,8 +10,28 @@ type Row = Record<string, unknown>;
 
 function query(rows: Map<string, Row>, primaryKey: string, onDelete?: (id: string) => void) {
   return {
-    select(): Promise<QueryResult<Row[]>> {
-      return Promise.resolve({ data: [...rows.values()], error: null });
+    select() {
+      let orderColumn = primaryKey;
+      const run = (from = 0, to = Number.POSITIVE_INFINITY) => {
+        const sorted = [...rows.values()].sort((left, right) => String(left[orderColumn]).localeCompare(String(right[orderColumn])));
+        return { data: sorted.slice(from, Number.isFinite(to) ? to + 1 : undefined), error: null as QueryResult<Row[]>["error"] };
+      };
+      const page = {
+        order(column: string) {
+          orderColumn = column;
+          return page;
+        },
+        range(from: number, to: number) {
+          return Promise.resolve(run(from, to));
+        },
+        then<TResult1 = QueryResult<Row[]>, TResult2 = never>(
+          onfulfilled?: ((value: QueryResult<Row[]>) => TResult1 | PromiseLike<TResult1>) | null,
+          onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+        ) {
+          return Promise.resolve(run()).then(onfulfilled, onrejected);
+        },
+      };
+      return page;
     },
     upsert(payload: Row): Promise<QueryResult<null>> {
       const id = String(payload[primaryKey]);
@@ -56,6 +76,8 @@ function fakeClient() {
   };
   const keys: Record<string, string> = { shifts: "id", tip_entries: "id", receipts: "entry_id" };
   const files = new Map<string, Uint8Array>();
+  const removals: string[][] = [];
+  let downloads = 0;
   const client: TillSupabase = {
     from(table: string) {
       const rows = tables[table];
@@ -72,26 +94,30 @@ function fakeClient() {
             return { data: { path }, error: null };
           },
           async download(path: string) {
+            downloads += 1;
             const bytes = files.get(path);
             if (!bytes) return { data: null, error: { message: "Object not found" } };
             const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
             return { data: new Blob([copy]), error: null };
           },
           async remove(paths: string[]) {
+            removals.push(paths);
             for (const path of paths) files.delete(path);
             return { data: [], error: null };
           },
-          async list(folder: string) {
+          async list(folder: string, options?: { limit?: number; offset?: number }) {
             const names = [...files.keys()]
               .filter((path) => path.startsWith(`${folder}/`))
               .map((path) => ({ name: path.slice(folder.length + 1) }));
-            return { data: names, error: null };
+            const offset = options?.offset ?? 0;
+            const limit = options?.limit ?? names.length;
+            return { data: names.slice(offset, offset + limit), error: null };
           },
         };
       },
     },
   };
-  return { client, tables, files };
+  return { client, tables, files, removals, downloads: () => downloads };
 }
 
 const shift: Shift = {
@@ -152,6 +178,33 @@ describe("supabase book", () => {
     await book.upsertEntry(check(encodeBase64(new Uint8Array([9]))));
     await book.clearAll();
     expect(await book.fetchAll()).toEqual({ shifts: [], entries: [] });
+    expect(files.size).toBe(0);
+  });
+
+  it("pages past the first thousand rows and skips an unchanged receipt", async () => {
+    const { client, downloads } = fakeClient();
+    const book = createSupabaseBook(client, "user_2abc", 2);
+    for (const id of ["a", "b", "c"]) {
+      await book.upsertShift({ ...shift, id });
+    }
+    const photo = encodeBase64(new Uint8Array([4]));
+    await book.upsertEntry(check(photo));
+    const first = await book.fetchAll();
+    expect(first.shifts).toHaveLength(3);
+    expect(downloads()).toBe(1);
+    const second = await book.fetchAll(first);
+    expect(second.entries[0]?.receiptBase64).toBe(photo);
+    expect(downloads()).toBe(1);
+  });
+
+  it("removes receipt files in batches of 1000", async () => {
+    const { client, files, removals } = fakeClient();
+    const book = createSupabaseBook(client, "user_2abc");
+    for (let index = 0; index < 1001; index += 1) {
+      files.set(`user_2abc/photo-${index}.jpg`, new Uint8Array([1]));
+    }
+    await book.clearAll();
+    expect(removals.map((batch) => batch.length)).toEqual([1000, 1]);
     expect(files.size).toBe(0);
   });
 });

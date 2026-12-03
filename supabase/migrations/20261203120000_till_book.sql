@@ -213,16 +213,16 @@ begin
     raise exception 'user_id cannot change';
   end if;
 
-  if tg_table_name = 'tip_entries' and new.shift_id is not null then
-    if not exists (
-      select 1 from public.shifts
-      where id = new.shift_id and user_id = new.user_id
-    ) then
-      raise exception 'shift does not belong to this user';
+  if tg_table_name = 'tip_entries' then
+    if new.shift_id is not null then
+      if not exists (
+        select 1 from public.shifts
+        where id = new.shift_id and user_id = new.user_id
+      ) then
+        raise exception 'shift does not belong to this user';
+      end if;
     end if;
-  end if;
-
-  if tg_table_name = 'receipts' then
+  elsif tg_table_name = 'receipts' then
     if not exists (
       select 1 from public.tip_entries
       where id = new.entry_id and user_id = new.user_id

@@ -71,6 +71,9 @@ CREATE TABLE IF NOT EXISTS sync_state (
 CREATE INDEX IF NOT EXISTS idx_entries_occurred ON tip_entries(occurred_at);
 CREATE INDEX IF NOT EXISTS idx_entries_shift ON tip_entries(shift_id);
 CREATE INDEX IF NOT EXISTS idx_shifts_date ON shifts(date);
+`;
+
+const USER_INDEXES = `
 CREATE INDEX IF NOT EXISTS idx_shifts_user ON shifts(user_id);
 CREATE INDEX IF NOT EXISTS idx_entries_user ON tip_entries(user_id);
 `;
@@ -115,6 +118,7 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
   await db.execAsync(SCHEMA);
   await ensureColumn(db, "shifts", "user_id", "TEXT");
   await ensureColumn(db, "tip_entries", "user_id", "TEXT");
+  await db.execAsync(USER_INDEXES);
 }
 
 async function ensureColumn(db: SQLiteDatabase, table: "shifts" | "tip_entries", column: string, type: string): Promise<void> {

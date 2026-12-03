@@ -30,24 +30,42 @@ type TillFilter = {
   eq(column: string, value: string): Promise<QueryResult<unknown>>;
 };
 
+export type TillPage = {
+  order(column: string): TillPage;
+  range(from: number, to: number): Promise<QueryResult<unknown[] | null>>;
+} & PromiseLike<QueryResult<unknown[] | null>>;
+
 type TillQuery = {
-  select(columns?: string): Promise<QueryResult<unknown[] | null>>;
+  select(columns?: string): TillPage;
   upsert(row: Record<string, unknown> | Record<string, unknown>[], options?: { onConflict?: string }): Promise<QueryResult<unknown>>;
   update(row: Record<string, unknown>): TillFilter;
   delete(): TillFilter;
 };
 
-export function createSupabaseBook(client: TillSupabase, userId: string): CloudBook {
+const DEFAULT_PAGE = 1000;
+
+export function createSupabaseBook(client: TillSupabase, userId: string, pageSize = DEFAULT_PAGE): CloudBook {
   return {
-    async fetchAll() {
-      const shifts = rows<ShiftRow>(await client.from("shifts").select("*"), "Could not load shifts.");
-      const entries = rows<EntryRow>(await client.from("tip_entries").select("*"), "Could not load checks.");
-      const receipts = rows<Pick<ReceiptRow, "entry_id" | "storage_path">>(
-        await client.from("receipts").select("entry_id, storage_path"),
+    async fetchAll(cached) {
+      const shifts = await selectAll<ShiftRow>(client, "shifts", "*", "id", pageSize, "Could not load shifts.");
+      const entries = await selectAll<EntryRow>(client, "tip_entries", "*", "id", pageSize, "Could not load checks.");
+      const receipts = await selectAll<Pick<ReceiptRow, "entry_id" | "storage_path" | "updated_at">>(
+        client,
+        "receipts",
+        "entry_id, storage_path, updated_at",
+        "entry_id",
+        pageSize,
         "Could not load receipts.",
       );
+      const cachedById = new Map((cached?.entries ?? []).map((entry) => [entry.id, entry]));
       const photos = new Map<string, string>();
       for (const receipt of receipts) {
+        const remote = entries.find((entry) => entry.id === receipt.entry_id);
+        const local = cachedById.get(receipt.entry_id);
+        if (local?.receiptBase64 && remote && sameInstant(remote.updated_at, local.updatedAt)) {
+          photos.set(receipt.entry_id, local.receiptBase64);
+          continue;
+        }
         const downloaded = unwrap(await client.storage.from(BUCKET).download(receipt.storage_path), "Could not download a receipt.");
         if (!downloaded) throw new Error("Could not download a receipt.");
         const bytes = new Uint8Array(await downloaded.arrayBuffer());
@@ -78,8 +96,8 @@ export function createSupabaseBook(client: TillSupabase, userId: string): CloudB
       unwrap(await client.from("tip_entries").delete().eq("id", id), "Could not delete that check.");
     },
     async replaceAll(snapshot) {
-      const currentShifts = rows<{ id: string }>(await client.from("shifts").select("id"), "Could not load shifts.");
-      const currentEntries = rows<{ id: string }>(await client.from("tip_entries").select("id"), "Could not load checks.");
+      const currentShifts = await selectAll<{ id: string }>(client, "shifts", "id", "id", pageSize, "Could not load shifts.");
+      const currentEntries = await selectAll<{ id: string }>(client, "tip_entries", "id", "id", pageSize, "Could not load checks.");
       const nextShifts = new Set(snapshot.shifts.map((shift) => shift.id));
       const nextEntries = new Set(snapshot.entries.map((entry) => entry.id));
       for (const entry of currentEntries) {
@@ -133,8 +151,9 @@ async function removeFolder(client: TillSupabase, userId: string): Promise<void>
     for (const file of page) paths.push(`${userId}/${file.name}`);
     if (page.length < 1000) break;
   }
-  if (paths.length === 0) return;
-  unwrap(await client.storage.from(BUCKET).remove(paths), "Could not remove receipts.");
+  for (let index = 0; index < paths.length; index += DEFAULT_PAGE) {
+    unwrap(await client.storage.from(BUCKET).remove(paths.slice(index, index + DEFAULT_PAGE)), "Could not remove receipts.");
+  }
 }
 
 function unwrap<T>(result: QueryResult<T>, fallback: string): T {
@@ -153,4 +172,19 @@ function rows<T>(result: QueryResult<unknown[] | null>, fallback: string): T[] {
 
 function asRow(value: object): Record<string, unknown> {
   return value as Record<string, unknown>;
+}
+
+async function selectAll<T>(client: TillSupabase, table: string, columns: string, orderColumn: string, pageSize: number, fallback: string): Promise<T[]> {
+  const collected: T[] = [];
+  for (let from = 0; ; from += pageSize) {
+    const page = rows<T>(await client.from(table).select(columns).order(orderColumn).range(from, from + pageSize - 1), fallback);
+    collected.push(...page);
+    if (page.length < pageSize) return collected;
+  }
+}
+
+function sameInstant(left: string, right: string): boolean {
+  const a = Date.parse(left);
+  const b = Date.parse(right);
+  return !Number.isNaN(a) && a === b;
 }
