@@ -2,7 +2,7 @@
   "expo": {
     "name": "Till",
     "slug": "till",
-    "owner": "effinrich",
+    "owner": "forgekit",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -10,7 +10,7 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.effinrich.till",
+      "bundleIdentifier": "com.forgekit.till",
       "usesAppleSignIn": true,
       "config": {
         "usesNonExemptEncryption": false

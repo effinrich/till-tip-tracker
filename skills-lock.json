@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "agent-harness": {
+      "commit": "edb12bb7791c79879939a68da685bc1208646517",
+      "computedHash": "9639684fdbc3e6648d8ee5f200e766f33d8b87d7d80672e467a2ad97bd1982e6",
+      "skillPath": "skills/agent-harness/SKILL.md",
+      "source": "effinrich/agent-harness",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
