@@ -101,7 +101,7 @@ The app is served at [http://localhost:43123](http://localhost:43123).
 ### Expo Go
 
 ```bash
-bunx expo start
+bunx expo start --go
 ```
 
 Scan the QR code with Expo Go for SDK 58. Logging, shifts, summaries, and receipt photos work. The first receipt read downloads an English OCR model. After that, the model is cached. The book is on the phone even when the network drops, and it syncs when Supabase is configured.
@@ -114,11 +114,11 @@ Apple Vision needs a development build. Expo Go does not include that native mod
 bun run ios
 ```
 
-That script runs `expo run:ios`. It needs macOS and Xcode, and it installs a development client. `bun run android` runs `expo run:android` the same way. The iOS dev client can also be built in the cloud with `bunx eas build --platform ios --profile development`. Expo Go is still `bunx expo start`. In the dev build, scanning uses Apple Vision offline and falls back to Tesseract if Vision cannot read the photo. `expo-text-extractor` is an autolinked Expo module (Apple Vision on iOS, ML Kit on Android) and does not ship a config plugin. The production build compiles it through autolinking.
+That script runs `expo run:ios`. It needs macOS and Xcode, and it installs a development client. `bun run android` runs `expo run:android` the same way. The iOS dev client can also be built in the cloud with `bunx eas-cli build --platform ios --profile development`. Expo Go is `bunx expo start --go`. With `expo-dev-client` installed, `bunx expo start` opens a development build. In the dev build, scanning uses Apple Vision offline and falls back to Tesseract if Vision cannot read the photo. `expo-text-extractor` is an autolinked Expo module (Apple Vision on iOS, ML Kit on Android) and does not ship a config plugin. The production build compiles it through autolinking.
 
 ## Ship to TestFlight
 
-Run these on your machine, logged into the Expo account `effinrich`. TestFlight takes a store build. `bunx eas build --platform ios` uses the `production` profile when you leave off `--profile`. That profile is store distribution, bumps the iOS build number from EAS (`cli.appVersionSource` is `remote`), and loads the `production` environment variables. Bun is the package manager on every profile (`bun` in `eas.json`, and `bun.lock` in the repo).
+Run these on your machine, logged into the Expo account `effinrich`. TestFlight takes a store build. `bunx eas-cli build --platform ios` uses the `production` profile when you leave off `--profile`. That profile is store distribution, bumps the iOS build number from EAS (`cli.appVersionSource` is `remote`), and loads the `production` environment variables. Bun is the package manager on every profile (`bun` in `eas.json`, and `bun.lock` in the repo).
 
 The iOS bundle id is `com.effinrich.till`. Change `expo.ios.bundleIdentifier` in `app.json` if it should be something else, then use that same string for the Apple App ID and the Clerk iOS app. The Expo project is already linked: `extra.eas.projectId` in `app.json` is the id `eas init` wrote. Leave that value as it is.
 
@@ -126,44 +126,44 @@ The iOS bundle id is `com.effinrich.till`. Change `expo.ios.bundleIdentifier` in
 
 ```bash
 bun install
-bunx eas login
+bunx eas-cli login
 ```
 
 2. The project id is already in `app.json`. Run this only if `extra.eas.projectId` is missing:
 
 ```bash
-bunx eas init
+bunx eas-cli init
 ```
 
 3. Create the three public keys in each EAS environment. Replace the placeholders with your own values. Do not commit them. Visibility has to be `plaintext` so the client bundle can read them. `eas env:create` is still accepted. Current EAS CLI prints that it is deprecated and that `eas env:set` takes the same flags.
 
 ```bash
 # development
-bunx eas env:create --environment development --name EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY --value "pk_test_replace_me" --visibility plaintext
-bunx eas env:create --environment development --name EXPO_PUBLIC_SUPABASE_URL --value "https://your-project-ref.supabase.co" --visibility plaintext
-bunx eas env:create --environment development --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value "your-anon-or-publishable-key" --visibility plaintext
+bunx eas-cli env:create --environment development --name EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY --value "pk_test_replace_me" --visibility plaintext
+bunx eas-cli env:create --environment development --name EXPO_PUBLIC_SUPABASE_URL --value "https://your-project-ref.supabase.co" --visibility plaintext
+bunx eas-cli env:create --environment development --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value "your-anon-or-publishable-key" --visibility plaintext
 
 # preview
-bunx eas env:create --environment preview --name EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY --value "pk_test_replace_me" --visibility plaintext
-bunx eas env:create --environment preview --name EXPO_PUBLIC_SUPABASE_URL --value "https://your-project-ref.supabase.co" --visibility plaintext
-bunx eas env:create --environment preview --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value "your-anon-or-publishable-key" --visibility plaintext
+bunx eas-cli env:create --environment preview --name EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY --value "pk_test_replace_me" --visibility plaintext
+bunx eas-cli env:create --environment preview --name EXPO_PUBLIC_SUPABASE_URL --value "https://your-project-ref.supabase.co" --visibility plaintext
+bunx eas-cli env:create --environment preview --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value "your-anon-or-publishable-key" --visibility plaintext
 
 # production (this is what the TestFlight build embeds)
-bunx eas env:create --environment production --name EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY --value "pk_live_replace_me" --visibility plaintext
-bunx eas env:create --environment production --name EXPO_PUBLIC_SUPABASE_URL --value "https://your-project-ref.supabase.co" --visibility plaintext
-bunx eas env:create --environment production --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value "your-anon-or-publishable-key" --visibility plaintext
+bunx eas-cli env:create --environment production --name EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY --value "pk_live_replace_me" --visibility plaintext
+bunx eas-cli env:create --environment production --name EXPO_PUBLIC_SUPABASE_URL --value "https://your-project-ref.supabase.co" --visibility plaintext
+bunx eas-cli env:create --environment production --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value "your-anon-or-publishable-key" --visibility plaintext
 ```
 
 Use the same value in more than one environment by repeating `--environment`, if one Clerk app and one Supabase project back all three. Confirm production before building:
 
 ```bash
-bunx eas env:list --environment production
+bunx eas-cli env:list --environment production
 ```
 
 4. Build the iOS app.
 
 ```bash
-bunx eas build --platform ios
+bunx eas-cli build --platform ios
 ```
 
 The first build asks you to sign in with the Apple Developer account. Let EAS create the distribution certificate and the App Store provisioning profile, and accept Sign in with Apple when it offers to enable that capability. The account holder has to have accepted the latest Apple Developer Program agreement, or Apple rejects the signing step.
@@ -171,7 +171,7 @@ The first build asks you to sign in with the Apple Developer account. Let EAS cr
 5. Upload that build to App Store Connect.
 
 ```bash
-bunx eas submit --platform ios
+bunx eas-cli submit --platform ios
 ```
 
 Choose the build from the previous step. The first submit asks for an Apple ID or an App Store Connect API key. It can create the App Store Connect record for `com.effinrich.till`. Do not put an App Store Connect app id in `eas.json` until you have one. `submit.production` is empty so the CLI asks on your machine.
