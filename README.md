@@ -75,8 +75,8 @@ The migration creates `shifts`, `tip_entries`, and `receipts`. `user_id` default
 Set the three variables, then:
 
 ```bash
-npm install
-npm run web
+bun install
+bun run web
 ```
 
 Sign up with email, or with Google or Apple. The book behind the sign-in screen is the same Today, Shifts, Summary, Scan, and tip-out flow as before. Settings shows the account and signs out.
@@ -84,8 +84,8 @@ Sign up with email, or with Google or Apple. The book behind the sign-in screen 
 ## Run on the web
 
 ```bash
-npm install
-npm run web
+bun install
+bun run web
 ```
 
 The app is served at [http://localhost:43123](http://localhost:43123).
@@ -125,12 +125,12 @@ python3 scripts/render-assets.py
 ## Tests
 
 ```bash
-npm test
-npm run typecheck
-npm run lint
+bun test
+bun run typecheck
+bun run lint
 ```
 
-`npm test` parses receipt text and runs Tesseract on the sample image, then checks that sales and tip prefill as $39.00 and $8.00.
+`bun test` parses receipt text and runs Tesseract on the sample image, then checks that sales and tip prefill as $39.00 and $8.00.
 
 ## Receipt reading
 
