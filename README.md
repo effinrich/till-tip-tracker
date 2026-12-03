@@ -120,7 +120,7 @@ That script runs `expo run:ios`. It needs macOS and Xcode, and it installs a dev
 
 Run these on your machine, logged into the Expo account `effinrich`. TestFlight takes a store build. `bunx eas build --platform ios` uses the `production` profile when you leave off `--profile`. That profile is store distribution, bumps the iOS build number from EAS (`cli.appVersionSource` is `remote`), and loads the `production` environment variables. Bun is the package manager on every profile (`bun` in `eas.json`, and `bun.lock` in the repo).
 
-The iOS bundle id is `com.effinrich.till`. Change `expo.ios.bundleIdentifier` in `app.json` if it should be something else, then use that same string for the Apple App ID and the Clerk iOS app. Do not hardcode an EAS project id. `eas init` writes `extra.eas.projectId` into `app.json`.
+The iOS bundle id is `com.effinrich.till`. Change `expo.ios.bundleIdentifier` in `app.json` if it should be something else, then use that same string for the Apple App ID and the Clerk iOS app. The Expo project is already linked: `extra.eas.projectId` in `app.json` is the id `eas init` wrote. Leave that value as it is.
 
 1. Install dependencies and log in to Expo.
 
@@ -129,13 +129,11 @@ bun install
 bunx eas login
 ```
 
-2. Link this repo to an Expo project on the `effinrich` account.
+2. The project id is already in `app.json`. Run this only if `extra.eas.projectId` is missing:
 
 ```bash
 bunx eas init
 ```
-
-Commit the `extra.eas.projectId` it writes. Leave that field out until the command writes it.
 
 3. Create the three public keys in each EAS environment. Replace the placeholders with your own values. Do not commit them. Visibility has to be `plaintext` so the client bundle can read them. `eas env:create` is still accepted. Current EAS CLI prints that it is deprecated and that `eas env:set` takes the same flags.
 

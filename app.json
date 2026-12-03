@@ -16,6 +16,7 @@
         "usesNonExemptEncryption": false
       },
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "Till uses the camera to photograph receipts and read the bill and tip.",
         "NSPhotoLibraryUsageDescription": "Till uses your photos so you can attach a receipt to a tip."
       }
@@ -71,6 +72,20 @@
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "extra": {
+      "router": {
+        "headers": {
+          "Cross-Origin-Embedder-Policy": "credentialless",
+          "Cross-Origin-Opener-Policy": "same-origin"
+        },
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "a0ebc24e-ef5f-41ac-bb34-9d47ea32d251"
+      }
     }
   }
 }
