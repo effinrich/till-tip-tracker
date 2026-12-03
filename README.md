@@ -1,4 +1,5 @@
-# Till
+# Till - Tip Tracker
+
 
 A tip and sales book for servers and bartenders. Log cash and card tips, attach them to a shift, photograph a receipt, and close out the day. It runs in the browser and on iOS, and it keeps everything on the device. There is no account.
 
