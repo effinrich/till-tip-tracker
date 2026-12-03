@@ -62,8 +62,8 @@ The app passes the Clerk session token to supabase-js with the `accessToken` opt
 With the CLI, from this repo:
 
 ```bash
-npx supabase link --project-ref <project-ref>
-npx supabase db push
+bunx supabase link --project-ref <project-ref>
+bunx supabase db push
 ```
 
 Or paste the migration into the Supabase SQL editor and run it once.
@@ -95,7 +95,7 @@ The app is served at [http://localhost:43123](http://localhost:43123).
 ### Expo Go
 
 ```bash
-npx expo start
+bunx expo start
 ```
 
 Scan the QR code with Expo Go for SDK 58. Logging, shifts, summaries, and receipt photos work. The first receipt read downloads an English OCR model. After that, the model is cached. The book is on the phone even when the network drops, and it syncs when Supabase is configured.
@@ -105,7 +105,7 @@ Scan the QR code with Expo Go for SDK 58. Logging, shifts, summaries, and receip
 Apple Vision needs a development build. Expo Go does not include that native module.
 
 ```bash
-npx expo run:ios
+bunx expo run:ios
 ```
 
 That command needs macOS and Xcode. In the dev build, scanning uses Apple Vision offline and falls back to Tesseract if Vision cannot read the photo. The same module uses ML Kit on Android.
@@ -125,12 +125,12 @@ python3 scripts/render-assets.py
 ## Tests
 
 ```bash
-bun test
+bun run test
 bun run typecheck
 bun run lint
 ```
 
-`bun test` parses receipt text and runs Tesseract on the sample image, then checks that sales and tip prefill as $39.00 and $8.00.
+`bun run test` parses receipt text and runs Tesseract on the sample image, then checks that sales and tip prefill as $39.00 and $8.00.
 
 ## Receipt reading
 
