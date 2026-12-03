@@ -6,8 +6,8 @@ A tip and sales book for servers and bartenders. Log cash and card tips, attach 
 ## Run on the web
 
 ```bash
-npm install
-npm run web
+bun install
+bun run web
 ```
 
 The app is served at [http://localhost:43123](http://localhost:43123).
@@ -47,12 +47,12 @@ python3 scripts/render-assets.py
 ## Tests
 
 ```bash
-npm test
-npm run typecheck
-npm run lint
+bun test
+bun run typecheck
+bun run lint
 ```
 
-`npm test` parses receipt text and runs Tesseract on the sample image, then checks that sales and tip prefill as $39.00 and $8.00.
+`bun test` parses receipt text and runs Tesseract on the sample image, then checks that sales and tip prefill as $39.00 and $8.00.
 
 ## Receipt reading
 
