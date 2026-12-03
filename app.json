@@ -46,7 +46,10 @@
           "cameraPermission": "Till uses the camera to photograph receipts and read the bill and tip.",
           "microphonePermission": false
         }
-      ]
+      ],
+      "@clerk/expo",
+      "expo-secure-store",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true

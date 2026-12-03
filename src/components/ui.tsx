@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { cssInterop } from "nativewind";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -116,12 +116,20 @@ export function Field({
   onChangeText,
   placeholder,
   multiline = false,
+  secureTextEntry = false,
+  keyboardType,
+  autoCapitalize,
+  autoComplete,
 }: {
   label: string;
   value: string;
   onChangeText: (value: string) => void;
   placeholder?: string;
   multiline?: boolean;
+  secureTextEntry?: boolean;
+  keyboardType?: ComponentProps<typeof TextInput>["keyboardType"];
+  autoCapitalize?: ComponentProps<typeof TextInput>["autoCapitalize"];
+  autoComplete?: ComponentProps<typeof TextInput>["autoComplete"];
 }) {
   return (
     <View>
@@ -132,6 +140,10 @@ export function Field({
         placeholder={placeholder}
         placeholderTextColor="#74695C"
         multiline={multiline}
+        secureTextEntry={secureTextEntry}
+        keyboardType={keyboardType}
+        autoCapitalize={autoCapitalize}
+        autoComplete={autoComplete}
         className={cx("rounded-2xl border border-line bg-card px-4 py-3 font-outfit text-base text-ink", multiline && "min-h-24")}
       />
     </View>
