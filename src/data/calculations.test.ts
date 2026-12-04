@@ -233,6 +233,7 @@ describe("summaries", () => {
       endMinutes: 11 * 60,
       tipOuts: [{ id: "am-out", role: "host", label: "Host", kind: "flat", percentBps: 0, categories: [], basisCents: 0, amountCents: 500, sortOrder: 0 }],
     });
+
     const evening = shift({
       id: "pm",
       date: "2026-12-03",
@@ -254,6 +255,22 @@ describe("summaries", () => {
     expect(summary.tipOutCents).toBe(700);
     expect(summary.tipCents).toBe(1300);
     expect(tipAmountsFromReview({ date: null, startMinutes: null, endMinutes: null, employeeName: null, venue: null, cashTipCents: 1000, cardTipCents: null, totalTipCents: 5000, netSalesCents: null, grossSalesCents: null, cashCollectedCents: null, owedCents: null, categories: [], tipOuts: [], tipOutTotalCents: null }).cardTipCents).toBe(4000);
+  });
+
+  it("keeps a reported tip-out without category sales or a usable basis", () => {
+    const line = {
+      role: "host" as const,
+      label: "Host",
+      kind: "percent" as const,
+      percentBps: 0,
+      categories: ["Entree"],
+      basisCents: 0,
+      amountCents: 1472,
+      sortOrder: 0,
+    };
+    expect(settleTipOut(line, []).amountCents).toBe(1472);
+    expect(settleTipOut({ ...line, percentBps: 200 }, []).amountCents).toBe(1472);
+    expect(settleTipOut({ ...line, percentBps: 200, basisCents: 41000 }, []).amountCents).toBe(820);
   });
 
   it("hides a comparison when the previous period was empty", () => {

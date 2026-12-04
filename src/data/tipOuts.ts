@@ -99,6 +99,9 @@ export function settleTipOut(line: TipOutInput, sales: { category: string; sales
     return { ...line, basisCents: Math.max(0, Math.round(line.basisCents)), amountCents: reported };
   }
   const basisCents = Math.max(0, Math.round(line.basisCents));
+  if (line.categories.length > 0 && reported > 0 && (basisCents === 0 || line.percentBps === 0)) {
+    return { ...line, basisCents, amountCents: reported };
+  }
   return { ...line, basisCents, amountCents: amountFromBasis(basisCents, line.percentBps) };
 }
 
