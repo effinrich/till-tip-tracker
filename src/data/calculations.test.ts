@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { activeShift, percentDelta, shiftHours, summarize, summarizeRange, summarizeShift } from "@/data/calculations";
 import { dayRange, startOfWeek } from "@/data/dates";
+import { settleTipOut } from "@/data/tipOuts";
 import type { Shift, TipEntryListItem } from "@/data/types";
 
 function entry(partial: Partial<TipEntryListItem> & Pick<TipEntryListItem, "occurredAt" | "salesCents" | "cashTipCents" | "cardTipCents">): TipEntryListItem {
@@ -86,8 +87,126 @@ describe("summaries", () => {
     expect(summary.checkCount).toBe(1);
   });
 
-  it("starts the week on Monday", () => {
-    expect(startOfWeek("2026-12-03")).toBe("2026-11-30");
+  it("starts the week on Sunday and can start on Monday", () => {
+    expect(startOfWeek("2026-12-03")).toBe("2026-11-29");
+    expect(startOfWeek("2026-12-06")).toBe("2026-12-06");
+    expect(startOfWeek("2026-12-03", 1)).toBe("2026-11-30");
+  });
+
+  it("subtracts category tip-outs from take-home and keeps the gross tip rate", () => {
+    const host = settleTipOut(
+      {
+        role: "host",
+        label: "Host",
+        kind: "percent",
+        percentBps: 200,
+        categories: ["Appetizers", "Entree", "Salads", "Sandwiches"],
+        basisCents: 0,
+        amountCents: 0,
+        sortOrder: 0,
+      },
+      [
+        { category: "Appetizers", salesCents: 10900 },
+        { category: "Entree", salesCents: 41000 },
+        { category: "Salads", salesCents: 8900 },
+        { category: "Sandwiches", salesCents: 12800 },
+      ],
+    );
+    const bar = settleTipOut(
+      {
+        role: "bartender",
+        label: "Bar",
+        kind: "percent",
+        percentBps: 300,
+        categories: ["Beer", "Liquor", "Wine"],
+        basisCents: 0,
+        amountCents: 0,
+        sortOrder: 1,
+      },
+      [
+        { category: "Beer", salesCents: 1600 },
+        { category: "Liquor", salesCents: 9400 },
+        { category: "Wine", salesCents: 20900 },
+      ],
+    );
+    expect(host.amountCents).toBe(1472);
+    expect(host.basisCents).toBe(73600);
+    expect(bar.amountCents).toBe(957);
+    expect(bar.basisCents).toBe(31900);
+
+    const dinner = shift({
+      id: "dinner",
+      date: "2026-11-12",
+      startMinutes: 16 * 60 + 9,
+      endMinutes: 21 * 60 + 33,
+      netSalesCents: 114100,
+      tipOuts: [
+        { id: "host", ...host, label: "Host", categories: host.categories },
+        { id: "bar", ...bar, label: "Bar", categories: bar.categories },
+      ],
+    });
+    const summary = summarizeShift(
+      [entry({ shiftId: "dinner", occurredAt: "2026-11-12T21:00:00.000Z", salesCents: 114100, cashTipCents: 0, cardTipCents: 19790 })],
+      dinner,
+      new Date(2026, 10, 12, 22, 0),
+    );
+    expect(summary.grossTipCents).toBe(19790);
+    expect(summary.tipOutCents).toBe(2429);
+    expect(summary.tipCents).toBe(19790 - 2429);
+    expect(summary.salesCents).toBe(114100);
+    expect(summary.tipRate).toBeCloseTo(19790 / 114100);
+    expect(summary.takeHome).toBe("net");
+  });
+
+  it("uses a pooled day's share in the day total and still reports gross and tip-out", () => {
+    const now = new Date(2026, 10, 12, 22, 0);
+    const dinner = shift({
+      id: "dinner",
+      date: "2026-11-12",
+      startMinutes: 16 * 60,
+      endMinutes: 22 * 60,
+      tipOuts: [
+        {
+          id: "host",
+          role: "host",
+          label: "Host",
+          kind: "flat",
+          percentBps: 0,
+          categories: [],
+          basisCents: 0,
+          amountCents: 2429,
+          sortOrder: 0,
+        },
+      ],
+    });
+    const entries = [entry({ shiftId: "dinner", occurredAt: new Date(2026, 10, 12, 21, 0).toISOString(), salesCents: 114100, cashTipCents: 0, cardTipCents: 19790 })];
+    const summary = summarizeRange(entries, [dinner], dayRange("2026-11-12"), now, [
+      {
+        id: "day:2026-11-12",
+        date: "2026-11-12",
+        pooled: false,
+        shareCents: 0,
+        createdAt: "2026-11-12T00:00:00.000Z",
+        updatedAt: "2026-11-12T00:00:00.000Z",
+      },
+    ]);
+    expect(summary.tipCents).toBe(19790 - 2429);
+
+    const pooled = summarizeRange(entries, [dinner], dayRange("2026-11-12"), now, [
+      {
+        id: "day:2026-11-12",
+        date: "2026-11-12",
+        pooled: true,
+        shareCents: 15000,
+        createdAt: "2026-11-12T00:00:00.000Z",
+        updatedAt: "2026-11-12T00:00:00.000Z",
+      },
+    ]);
+    expect(pooled.tipCents).toBe(15000);
+    expect(pooled.grossTipCents).toBe(19790);
+    expect(pooled.tipOutCents).toBe(2429);
+    expect(pooled.takeHome).toBe("share");
+    expect(pooled.salesCents).toBe(114100);
   });
 
   it("hides a comparison when the previous period was empty", () => {

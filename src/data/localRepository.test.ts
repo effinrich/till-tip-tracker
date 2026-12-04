@@ -58,4 +58,35 @@ describe("memory book", () => {
     expect(await book.repoFor("user_ben").listShifts()).toEqual([]);
     expect(await book.adoptLegacy("user_ben")).toEqual({ shifts: [], entries: [] });
   });
+
+  it("keeps a shift's tip-out, category sales, rules, and a pooled day, and still reads an old book", async () => {
+    const disk = storage();
+    disk.setItem("till.v1", JSON.stringify({ shifts: [legacyShift()], entries: [] }));
+    const book = createMemoryBook(disk);
+    const ada = book.repoFor("user_ada");
+    await book.adoptLegacy("user_ada");
+    expect((await ada.listShifts())[0]?.tipOuts).toEqual([]);
+    expect(await ada.getPreferences()).toEqual({ weekStartsOn: 0, rulesConfigured: false, updatedAt: "" });
+
+    const saved = await ada.saveTipOutRules([
+      { role: "host", label: "Host", kind: "percent", percentBps: 200, categories: ["Appetizers", "Entree"], flatCents: 0, sortOrder: 0 },
+    ]);
+    const shift = await ada.createShift({
+      ...input,
+      netSalesCents: 114100,
+      categorySales: [{ category: "Appetizers", salesCents: 10900 }],
+      tipOuts: [{ role: "host", label: "Host", kind: "percent", percentBps: 200, categories: ["Appetizers"], basisCents: 0, amountCents: 0, sortOrder: 0 }],
+    });
+    expect(shift.tipOuts?.[0]?.amountCents).toBe(218);
+    expect(shift.netSalesCents).toBe(114100);
+    await ada.saveDayPool({ date: "2026-12-03", pooled: true, shareCents: 5000 });
+    await ada.savePreferences({ weekStartsOn: 0 });
+
+    const reloaded = createMemoryBook(disk).repoFor("user_ada");
+    expect((await reloaded.listShifts())[0]?.categorySales?.[0]?.category).toBe("Appetizers");
+    expect((await reloaded.listTipOutRules()).map((rule) => rule.id)).toEqual(saved.map((rule) => rule.id));
+    expect(await reloaded.listDayPools()).toMatchObject([{ date: "2026-12-03", pooled: true, shareCents: 5000 }]);
+    expect((await reloaded.getPreferences()).weekStartsOn).toBe(0);
+    expect((await reloaded.getPreferences()).rulesConfigured).toBe(true);
+  });
 });

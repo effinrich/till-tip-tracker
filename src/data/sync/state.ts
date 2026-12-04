@@ -123,5 +123,10 @@ function parseOp(value: unknown): OutboxOp | null {
     const entryId = (value as { entryId?: unknown }).entryId;
     return typeof entryId === "string" ? { kind, entryId } : null;
   }
+  if (kind === "upsert-pool") {
+    const poolId = (value as { poolId?: unknown }).poolId;
+    return typeof poolId === "string" ? { kind, poolId } : null;
+  }
+  if (kind === "replace-rules" || kind === "upsert-preferences") return { kind };
   return null;
 }

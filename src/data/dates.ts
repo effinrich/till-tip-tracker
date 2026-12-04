@@ -31,15 +31,17 @@ export function addMonths(value: string, count: number): string {
   return localDateString(date);
 }
 
-export function startOfWeek(value: string): string {
+/** weekStartsOn uses Date.getDay(): 0 is Sunday, the default. */
+export function startOfWeek(value: string, weekStartsOn = 0): string {
   const date = parseLocalDate(value);
   const weekday = date.getDay();
-  const delta = weekday === 0 ? -6 : 1 - weekday;
-  return addDays(value, delta);
+  const start = ((weekStartsOn % 7) + 7) % 7;
+  const delta = (weekday - start + 7) % 7;
+  return addDays(value, -delta);
 }
 
-export function endOfWeek(value: string): string {
-  return addDays(startOfWeek(value), 6);
+export function endOfWeek(value: string, weekStartsOn = 0): string {
+  return addDays(startOfWeek(value, weekStartsOn), 6);
 }
 
 export function startOfMonth(value: string): string {

@@ -3,18 +3,50 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { Text, View } from "react-native";
 
+import { RuleEditor } from "@/components/TipOutEditor";
+import { Button, Card, Header, IconButton, Screen, Segmented } from "@/components/ui";
 import { useDatabase } from "@/data/DatabaseProvider";
 import { buildDemo } from "@/data/seed";
+import { effectiveRules } from "@/data/tipOuts";
+import { usePreferences, useTipOutRules } from "@/data/useTill";
 import { cloudOcrConfig, ocrPreference } from "@/ocr/config";
-import { Button, Card, Header, IconButton, Screen } from "@/components/ui";
+import type { TipOutRuleInput } from "@/data/types";
 
 export default function SettingsScreen() {
   const { run, sync } = useDatabase();
   const { user } = useUser();
   const { signOut } = useAuth();
+  const savedRules = useTipOutRules();
+  const preferences = usePreferences();
   const [confirm, setConfirm] = useState<"demo" | "clear" | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [ruleEdits, setRuleEdits] = useState<TipOutRuleInput[] | null>(null);
+  const [weekChoice, setWeekChoice] = useState<"sunday" | "monday" | null>(null);
+  const rules =
+    ruleEdits ??
+    (savedRules && preferences
+      ? effectiveRules(savedRules, preferences.rulesConfigured).map((rule) => ({ ...rule, categories: [...rule.categories] }))
+      : null);
+  const week = weekChoice ?? (preferences ? (preferences.weekStartsOn === 1 ? "monday" : "sunday") : null);
+
+  async function saveWeek(next: "sunday" | "monday") {
+    setWeekChoice(next);
+    await run((repo) => repo.savePreferences({ weekStartsOn: next === "monday" ? 1 : 0 }));
+    setNote(next === "sunday" ? "Weeks run Sunday through Saturday." : "Weeks run Monday through Sunday.");
+  }
+
+  async function saveRules() {
+    if (!rules) return;
+    setBusy(true);
+    try {
+      await run((repo) => repo.saveTipOutRules(rules));
+      setNote("Tip-out rules saved. New shifts will use them.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const preference = ocrPreference();
   const cloud = cloudOcrConfig();
 
@@ -87,6 +119,34 @@ export default function SettingsScreen() {
             ) : null}
             <Button label="Sign out" variant="danger" onPress={() => void signOutAndClose()} />
           </View>
+        </Card>
+        <Card>
+          <Text className="font-fraunces text-2xl text-ink">Week</Text>
+          <Text className="mt-2 font-outfit text-base leading-6 text-mute">Weekly totals and the shifts list group Sunday through Saturday.</Text>
+          {week ? (
+            <View className="mt-4">
+              <Segmented
+                value={week}
+                onChange={(next) => void saveWeek(next)}
+                options={[
+                  { id: "sunday", label: "Sunday" },
+                  { id: "monday", label: "Monday" },
+                ]}
+              />
+            </View>
+          ) : null}
+        </Card>
+        <Card>
+          <Text className="font-fraunces text-2xl text-ink">Tip-out rules</Text>
+          <Text className="mt-2 font-outfit text-base leading-6 text-mute">
+            New shifts start with these. Host is 2% of food, and bar is 3% of beer, liquor, and wine, until you change them.
+          </Text>
+          {rules ? (
+            <View className="mt-4 gap-4">
+              <RuleEditor rules={rules} onChange={setRuleEdits} />
+              <Button label={busy ? "Saving…" : "Save rules"} disabled={busy} onPress={() => void saveRules()} />
+            </View>
+          ) : null}
         </Card>
         <Card>
           <Text className="font-fraunces text-2xl text-ink">Demo week</Text>

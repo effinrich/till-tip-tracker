@@ -4,7 +4,7 @@ import { mergeBooks, type MergeOptions } from "@/data/sync/merge";
 import { enqueue, type OutboxOp } from "@/data/sync/outbox";
 import { readSnapshot, sameSnapshot } from "@/data/sync/snapshot";
 import { freshSyncState, type SyncState, type SyncStore, type UploadDecision } from "@/data/sync/state";
-import type { NewShift, NewTipEntry, Shift, TillSnapshot, TipEntry } from "@/data/types";
+import type { DayPool, NewShift, NewTipEntry, Preferences, Shift, TillSnapshot, TipEntry, TipOutRule } from "@/data/types";
 
 export type SyncSnapshot = {
   mode: "cloud";
@@ -124,6 +124,9 @@ export function createSyncedRepository(
       deletedEntryIds: idsOf(state.outbox, "delete-entry"),
       pendingShiftIds: idsOf(state.outbox, "upsert-shift"),
       pendingEntryIds: idsOf(state.outbox, "upsert-entry"),
+      pendingPoolIds: state.outbox.flatMap((op) => (op.kind === "upsert-pool" ? [op.poolId] : [])),
+      rulesPending: state.outbox.some((op) => op.kind === "replace-rules"),
+      preferencesPending: state.outbox.some((op) => op.kind === "upsert-preferences"),
     };
   }
 
@@ -186,6 +189,9 @@ export function createSyncedRepository(
           snapshot: {
             shifts: snapshot.shifts.filter((shift) => !heldShifts.has(shift.id)),
             entries: snapshot.entries.filter((entry) => !heldEntries.has(entry.id)),
+            tipOutRules: snapshot.tipOutRules ?? [],
+            dayPools: snapshot.dayPools ?? [],
+            preferences: snapshot.preferences ?? null,
           },
         });
       } else if (op.kind === "delete-shift") {
@@ -195,7 +201,15 @@ export function createSyncedRepository(
       } else if (op.kind === "upsert-shift") {
         const shift = await local.getShift(op.shiftId);
         if (shift) planned.push({ op, kind: "upsert-shift", shift });
-      } else {
+      } else if (op.kind === "upsert-pool") {
+        const pool = (await local.listDayPools()).find((item) => item.id === op.poolId);
+        if (pool) planned.push({ op, kind: "upsert-pool", pool });
+      } else if (op.kind === "replace-rules") {
+        planned.push({ op, kind: "replace-rules", rules: await local.listTipOutRules() });
+      } else if (op.kind === "upsert-preferences") {
+        const preferences = await local.getPreferences();
+        if (preferences.updatedAt) planned.push({ op, kind: "upsert-preferences", preferences });
+      } else if (op.kind === "upsert-entry") {
         const entry = await local.getEntry(op.entryId);
         if (entry) planned.push({ op, kind: "upsert-entry", entry });
       }
@@ -222,6 +236,18 @@ export function createSyncedRepository(
     }
     if (item.kind === "upsert-shift") {
       await cloud.upsertShift(item.shift);
+      return;
+    }
+    if (item.kind === "upsert-pool") {
+      await cloud.upsertDayPool(item.pool);
+      return;
+    }
+    if (item.kind === "replace-rules") {
+      await cloud.replaceRules(item.rules);
+      return;
+    }
+    if (item.kind === "upsert-preferences") {
+      await cloud.upsertPreferences(item.preferences);
       return;
     }
     await cloud.upsertEntry(item.entry);
@@ -301,6 +327,9 @@ export function createSyncedRepository(
           ...deletes,
           ...snapshot.shifts.map((shift) => ({ kind: "upsert-shift" as const, shiftId: shift.id })),
           ...snapshot.entries.map((entry) => ({ kind: "upsert-entry" as const, entryId: entry.id })),
+          { kind: "replace-rules" },
+          ...(snapshot.dayPools ?? []).map((pool) => ({ kind: "upsert-pool" as const, poolId: pool.id })),
+          ...(snapshot.preferences?.updatedAt ? [{ kind: "upsert-preferences" as const }] : []),
         ];
         await saveState();
         emit(false);
@@ -396,6 +425,40 @@ export function createSyncedRepository(
         await queue({ kind: "replace-all" }, state.uploadDecision === "pending" ? "accepted" : undefined);
       });
     },
+    async listTipOutRules() {
+      return local.listTipOutRules();
+    },
+    async saveTipOutRules(rules) {
+      return localLock(async () => {
+        const saved = await local.saveTipOutRules(rules);
+        state.outbox = enqueue(state.outbox, { kind: "replace-rules" });
+        state.outbox = enqueue(state.outbox, { kind: "upsert-preferences" });
+        await saveState();
+        return saved;
+      });
+    },
+    async listDayPools() {
+      return local.listDayPools();
+    },
+    async saveDayPool(input) {
+      return localLock(async () => {
+        const pool = await local.saveDayPool(input);
+        state.outbox = enqueue(state.outbox, { kind: "upsert-pool", poolId: pool.id });
+        await saveState();
+        return pool;
+      });
+    },
+    async getPreferences() {
+      return local.getPreferences();
+    },
+    async savePreferences(input) {
+      return localLock(async () => {
+        const saved = await local.savePreferences(input);
+        state.outbox = enqueue(state.outbox, { kind: "upsert-preferences" });
+        await saveState();
+        return saved;
+      });
+    },
     async clearAll() {
       await localLock(async () => {
         await local.clearAll();
@@ -447,7 +510,10 @@ type Planned =
   | { op: OutboxOp; kind: "delete-shift"; id: string }
   | { op: OutboxOp; kind: "delete-entry"; id: string }
   | { op: OutboxOp; kind: "upsert-shift"; shift: Shift }
-  | { op: OutboxOp; kind: "upsert-entry"; entry: TipEntry };
+  | { op: OutboxOp; kind: "upsert-entry"; entry: TipEntry }
+  | { op: OutboxOp; kind: "upsert-pool"; pool: DayPool }
+  | { op: OutboxOp; kind: "replace-rules"; rules: TipOutRule[] }
+  | { op: OutboxOp; kind: "upsert-preferences"; preferences: Preferences };
 
 function hasFull(state: SyncState): boolean {
   return state.outbox.some((op) => op.kind === "replace-all" || op.kind === "clear-all");
@@ -498,5 +564,8 @@ function rank(op: OutboxOp): number {
   if (op.kind === "delete-entry") return 1;
   if (op.kind === "delete-shift") return 2;
   if (op.kind === "upsert-shift") return 3;
-  return 4;
+  if (op.kind === "replace-rules") return 4;
+  if (op.kind === "upsert-pool") return 5;
+  if (op.kind === "upsert-preferences") return 6;
+  return 7;
 }

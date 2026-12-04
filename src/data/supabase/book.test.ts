@@ -73,8 +73,22 @@ function fakeClient() {
     shifts: new Map(),
     tip_entries: new Map(),
     receipts: new Map(),
+    shift_category_sales: new Map(),
+    shift_tip_outs: new Map(),
+    tip_out_rules: new Map(),
+    day_pools: new Map(),
+    preferences: new Map(),
   };
-  const keys: Record<string, string> = { shifts: "id", tip_entries: "id", receipts: "entry_id" };
+  const keys: Record<string, string> = {
+    shifts: "id",
+    tip_entries: "id",
+    receipts: "entry_id",
+    shift_category_sales: "id",
+    shift_tip_outs: "id",
+    tip_out_rules: "id",
+    day_pools: "id",
+    preferences: "user_id",
+  };
   const files = new Map<string, Uint8Array>();
   const removals: string[][] = [];
   let downloads = 0;
@@ -177,7 +191,7 @@ describe("supabase book", () => {
 
     await book.upsertEntry(check(encodeBase64(new Uint8Array([9]))));
     await book.clearAll();
-    expect(await book.fetchAll()).toEqual({ shifts: [], entries: [] });
+    expect(await book.fetchAll()).toEqual({ shifts: [], entries: [], tipOutRules: [], dayPools: [], preferences: null });
     expect(files.size).toBe(0);
   });
 

@@ -9,7 +9,14 @@ export async function readSnapshot(repo: TillRepository): Promise<TillSnapshot> 
     const entry = await repo.getEntry(item.id);
     if (entry) entries.push(entry);
   }
-  return { shifts, entries };
+  const preferences = await repo.getPreferences();
+  return {
+    shifts,
+    entries,
+    tipOutRules: await repo.listTipOutRules(),
+    dayPools: await repo.listDayPools(),
+    preferences: preferences.updatedAt ? preferences : null,
+  };
 }
 
 export function sameSnapshot(left: TillSnapshot, right: TillSnapshot): boolean {
@@ -20,5 +27,8 @@ function canonical(snapshot: TillSnapshot): TillSnapshot {
   return {
     shifts: [...snapshot.shifts].sort((a, b) => a.id.localeCompare(b.id)),
     entries: [...snapshot.entries].sort((a, b) => a.id.localeCompare(b.id)),
+    tipOutRules: [...(snapshot.tipOutRules ?? [])].sort((a, b) => a.id.localeCompare(b.id)),
+    dayPools: [...(snapshot.dayPools ?? [])].sort((a, b) => a.id.localeCompare(b.id)),
+    preferences: snapshot.preferences?.updatedAt ? snapshot.preferences : null,
   };
 }

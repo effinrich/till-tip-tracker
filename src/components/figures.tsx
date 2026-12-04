@@ -14,7 +14,14 @@ export function CloseoutFigures({ summary, label }: { summary: Summary; label: s
   return (
     <View>
       <Text className="font-outfit-medium text-xs uppercase tracking-widest text-mute">{label}</Text>
+      {summary.takeHome === "share" ? <Text className="mt-1 font-outfit text-sm text-copper-dark">Pooled share</Text> : null}
+      {summary.takeHome === "mixed" ? <Text className="mt-1 font-outfit text-sm text-copper-dark">Includes pooled shares</Text> : null}
       <HeroMoney cents={summary.tipCents} />
+      {summary.tipOutCents > 0 || summary.takeHome !== "net" ? (
+        <Text className="mt-1 font-outfit text-sm text-mute">
+          Gross {formatMoney(summary.grossTipCents)} · Tip-out {formatMoney(summary.tipOutCents)}
+        </Text>
+      ) : null}
       <View className="mt-2 flex-row flex-wrap items-center gap-2">
         <Text className="font-outfit text-base text-ink">Sales {formatMoney(summary.salesCents)}</Text>
         <PercentPill ratio={summary.tipRate} />
@@ -40,8 +47,10 @@ export function CloseoutFigures({ summary, label }: { summary: Summary; label: s
 export function closeoutPlainText(title: string, summary: Summary): string {
   const lines = [
     title,
-    `Tips ${formatMoney(summary.tipCents)} (Cash ${formatMoney(summary.cashTipCents)} · Card ${formatMoney(summary.cardTipCents)})`,
-    `Sales ${formatMoney(summary.salesCents)} · ${formatPercent(summary.tipRate)}`,
+    summary.takeHome === "share" ? `Pooled share ${formatMoney(summary.tipCents)}` : `Net tips ${formatMoney(summary.tipCents)}`,
+    `Gross ${formatMoney(summary.grossTipCents)} · Tip-out ${formatMoney(summary.tipOutCents)}`,
+    `Cash ${formatMoney(summary.cashTipCents)} · Card ${formatMoney(summary.cardTipCents)}`,
+    `Sales ${formatMoney(summary.salesCents)} · ${formatPercent(summary.tipRate)} of sales`,
   ];
   if (summary.hours != null && summary.hourlyCents != null) {
     lines.push(`${formatHours(summary.hours)} · ${formatMoney(summary.hourlyCents)}/hr`);
@@ -113,6 +122,9 @@ export function ShiftCard({ shift, summary, onPress }: { shift: Shift; summary: 
           <View className="items-end">
             <Text className="font-outfit-semibold text-base text-ink">{formatMoney(summary.tipCents)}</Text>
             <Text className="mt-1 font-outfit text-xs text-mute">{formatPercent(summary.tipRate)}</Text>
+            {summary.tipOutCents > 0 ? (
+              <Text className="mt-1 font-outfit text-xs text-mute">Tip-out {formatMoney(summary.tipOutCents)}</Text>
+            ) : null}
           </View>
         </View>
       </Card>
