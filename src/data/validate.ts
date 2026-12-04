@@ -1,6 +1,7 @@
 import { isTipOutRole, type NewServiceDay, type NewShift, type NewTipEntry, type TipOut } from "@/data/types";
 
-const MAX_CENTS = 1_000_000_00;
+/** Matches tip_outs.amount_cents and service_days.pooled_share_cents. */
+const MAX_CENTS = 10_000_000;
 
 export function cleanTipOuts(value: TipOut[] | undefined): TipOut[] {
   const list = value ?? [];

@@ -148,3 +148,83 @@ for each row execute function public.till_same_owner();
 create trigger service_days_owner
 before insert or update on public.service_days
 for each row execute function public.till_same_owner();
+
+-- One transaction: upsert the shift, lock that row, then replace its tip-outs.
+-- A second save of the same shift waits on the row lock, so the two lists cannot mix.
+create or replace function public.till_save_shift(p_shift jsonb, p_tip_outs jsonb)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_user text := auth.jwt() ->> 'sub';
+  v_id text := p_shift->>'id';
+begin
+  if v_user is null or v_user = '' then
+    raise exception 'not authenticated';
+  end if;
+  if p_shift->>'user_id' is distinct from v_user then
+    raise exception 'user_id mismatch';
+  end if;
+  if v_id is null or v_id = '' then
+    raise exception 'shift id is required';
+  end if;
+
+  insert into public.shifts (
+    id, user_id, date, start_minutes, end_minutes, role, venue, notes, created_at, updated_at
+  ) values (
+    v_id,
+    v_user,
+    (p_shift->>'date')::date,
+    (p_shift->>'start_minutes')::integer,
+    nullif(p_shift->>'end_minutes', '')::integer,
+    p_shift->>'role',
+    coalesce(p_shift->>'venue', ''),
+    coalesce(p_shift->>'notes', ''),
+    (p_shift->>'created_at')::timestamptz,
+    (p_shift->>'updated_at')::timestamptz
+  )
+  on conflict (id) do update set
+    date = excluded.date,
+    start_minutes = excluded.start_minutes,
+    end_minutes = excluded.end_minutes,
+    role = excluded.role,
+    venue = excluded.venue,
+    notes = excluded.notes,
+    updated_at = excluded.updated_at
+  where shifts.user_id = v_user;
+
+  perform 1
+  from public.shifts
+  where id = v_id and user_id = v_user
+  for update;
+
+  if not found then
+    raise exception 'shift does not belong to this user';
+  end if;
+
+  delete from public.tip_outs
+  where shift_id = v_id and user_id = v_user;
+
+  insert into public.tip_outs (id, user_id, shift_id, role, amount_cents, created_at, updated_at)
+  select
+    t.id,
+    v_user,
+    v_id,
+    t.role,
+    t.amount_cents,
+    t.created_at,
+    t.updated_at
+  from jsonb_to_recordset(coalesce(p_tip_outs, '[]'::jsonb)) as t(
+    id text,
+    role text,
+    amount_cents integer,
+    created_at timestamptz,
+    updated_at timestamptz
+  );
+end;
+$$;
+
+revoke all on function public.till_save_shift(jsonb, jsonb) from public, anon;
+grant execute on function public.till_save_shift(jsonb, jsonb) to authenticated;

@@ -91,7 +91,8 @@ export default function TodayScreen() {
     );
   }
 
-  const empty = entries.length === 0 && shifts.length === 0;
+  const recordedDay = days.some((day) => day.pooled || day.pooledShareCents > 0);
+  const empty = entries.length === 0 && shifts.length === 0 && !recordedDay;
 
   return (
     <Screen>

@@ -16,6 +16,7 @@ export type QueryResult<T> = { data: T; error: QueryError };
  */
 export type TillSupabase = {
   from(table: string): TillQuery;
+  rpc(fn: string, args: Record<string, unknown>): Promise<QueryResult<unknown>>;
   storage: {
     from(bucket: string): {
       upload(path: string, body: Uint8Array, options: { contentType: string; upsert: boolean }): Promise<QueryResult<unknown>>;
@@ -80,14 +81,12 @@ export function createSupabaseBook(client: TillSupabase, userId: string, pageSiz
       };
     },
     async upsertShift(shift) {
-      unwrap(await client.from("shifts").upsert(asRow(shiftToRow(shift, userId)), { onConflict: "id" }), "Could not save that shift.");
-      unwrap(await client.from("tip_outs").delete().eq("shift_id", shift.id), "Could not update tip-outs.");
-      for (const tipOut of shift.tipOuts ?? []) {
-        unwrap(
-          await client.from("tip_outs").upsert(asRow(tipOutToRow(shift, tipOut, userId)), { onConflict: "id" }),
-          "Could not save a tip-out.",
-        );
-      }
+      const row = shiftToRow(shift, userId);
+      const tipOuts = (shift.tipOuts ?? []).map((tipOut) => tipOutToRow(shift, tipOut, userId));
+      unwrap(
+        await client.rpc("till_save_shift", { p_shift: row, p_tip_outs: tipOuts }),
+        "Could not save that shift.",
+      );
     },
     async deleteShift(id) {
       const now = new Date().toISOString();
@@ -99,7 +98,10 @@ export function createSupabaseBook(client: TillSupabase, userId: string, pageSiz
       unwrap(await client.from("shifts").delete().eq("id", id), "Could not delete that shift.");
     },
     async upsertDay(day) {
-      unwrap(await client.from("service_days").upsert(asRow(dayToRow(day, userId)), { onConflict: "id" }), "Could not save that day.");
+      unwrap(
+        await client.from("service_days").upsert(asRow(dayToRow(day, userId)), { onConflict: "user_id,date" }),
+        "Could not save that day.",
+      );
     },
     async upsertEntry(entry) {
       unwrap(await client.from("tip_entries").upsert(asRow(entryToRow(entry, userId)), { onConflict: "id" }), "Could not save that check.");

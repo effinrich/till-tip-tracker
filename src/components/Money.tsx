@@ -19,10 +19,12 @@ export function MoneyField({
   label,
   cents,
   onChangeCents,
+  onEndEditing,
 }: {
   label: string;
   cents: number;
   onChangeCents: (cents: number) => void;
+  onEndEditing?: (cents: number) => void;
 }) {
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
@@ -47,8 +49,10 @@ export function MoneyField({
             setFocused(true);
           }}
           onBlur={() => {
+            const committed = draft != null ? parseMoneyToCents(draft) : cents;
             setFocused(false);
             setDraft(null);
+            onEndEditing?.(committed);
           }}
           keyboardType="decimal-pad"
           placeholder="0.00"

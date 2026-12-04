@@ -19,9 +19,10 @@ export function DayPoolCard({ date }: { date: string }) {
   const days = useDays();
   const { run } = useDatabase();
   const [error, setError] = useState<string | null>(null);
+  const [shareDraft, setShareDraft] = useState<{ date: string; cents: number } | null>(null);
   const day = days?.find((item) => item.date === date) ?? null;
   const pooled = day?.pooled ?? false;
-  const share = day?.pooledShareCents ?? 0;
+  const share = shareDraft?.date === date ? shareDraft.cents : (day?.pooledShareCents ?? 0);
 
   async function save(next: { pooled: boolean; pooledShareCents: number }) {
     try {
@@ -56,7 +57,15 @@ export function DayPoolCard({ date }: { date: string }) {
       </Pressable>
       {pooled ? (
         <View className="mt-4">
-          <MoneyField label="Your share" cents={share} onChangeCents={(pooledShareCents) => void save({ pooled: true, pooledShareCents })} />
+          <MoneyField
+            label="Your share"
+            cents={share}
+            onChangeCents={(cents) => setShareDraft({ date, cents })}
+            onEndEditing={(pooledShareCents) => {
+              setShareDraft({ date, cents: pooledShareCents });
+              void save({ pooled: true, pooledShareCents });
+            }}
+          />
         </View>
       ) : null}
       {error ? <Text className="mt-3 font-outfit text-sm text-danger">{error}</Text> : null}

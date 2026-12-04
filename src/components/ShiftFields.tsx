@@ -34,6 +34,9 @@ export function ShiftFields({ value, onChange }: { value: ShiftDraft; onChange: 
   const hidden = TIP_OUT_ROLES.filter((role) => !shown.some((item) => item.id === role.id));
 
   function setTipOut(role: TipOutRole, amountCents: number) {
+    if (!PRIMARY_TIP_OUTS.includes(role)) {
+      setOpened((current) => (current.includes(role) ? current : [...current, role]));
+    }
     const others = value.tipOuts.filter((item) => item.role !== role);
     onChange({
       ...value,

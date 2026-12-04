@@ -45,7 +45,7 @@ export function readTipOuts(value: unknown): TipOut[] {
     const role = (item as { role?: unknown }).role;
     const amountCents = (item as { amountCents?: unknown }).amountCents;
     if (typeof role !== "string" || !isTipOutRole(role)) continue;
-    if (typeof amountCents !== "number" || !Number.isInteger(amountCents) || amountCents <= 0 || amountCents > 1_000_000_00) continue;
+    if (typeof amountCents !== "number" || !Number.isInteger(amountCents) || amountCents <= 0 || amountCents > 10_000_000) continue;
     if (seen.has(role)) continue;
     seen.add(role);
     cleaned.push({ role, amountCents });

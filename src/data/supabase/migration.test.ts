@@ -32,5 +32,7 @@ describe("till book migration", () => {
     expect(tipOutSql).toContain("'host'");
     expect(tipOutSql).toContain("'busser'");
     expect(tipOutSql).toContain("'support'");
+    expect(tipOutSql).toContain("till_save_shift");
+    expect(tipOutBody).toContain("for update");
   });
 });

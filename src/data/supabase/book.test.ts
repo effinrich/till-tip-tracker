@@ -33,9 +33,22 @@ function query(rows: Map<string, Row>, primaryKey: string, onDelete?: (id: strin
       };
       return page;
     },
-    upsert(payload: Row): Promise<QueryResult<null>> {
-      const id = String(payload[primaryKey]);
-      rows.set(id, { ...rows.get(id), ...payload });
+    upsert(payload: Row, options?: { onConflict?: string }): Promise<QueryResult<null>> {
+      const conflict = (options?.onConflict ?? primaryKey).split(",").map((column) => column.trim());
+      let matchedKey: string | null = null;
+      for (const [key, row] of rows) {
+        if (conflict.every((column) => row[column] === payload[column])) {
+          matchedKey = key;
+          break;
+        }
+      }
+      if (matchedKey != null) {
+        const previous = rows.get(matchedKey);
+        rows.delete(matchedKey);
+        rows.set(String(payload[primaryKey] ?? matchedKey), { ...previous, ...payload });
+        return Promise.resolve({ data: null, error: null });
+      }
+      rows.set(String(payload[primaryKey]), { ...payload });
       return Promise.resolve({ data: null, error: null });
     },
     update(payload: Row) {
@@ -87,6 +100,18 @@ function fakeClient() {
       if (!rows || !key) throw new Error(`Unknown table ${table}`);
       const onDelete = table === "tip_entries" ? (id: string) => tables.receipts.delete(id) : undefined;
       return query(rows, key, onDelete);
+    },
+    async rpc(fn: string, args: Record<string, unknown>) {
+      if (fn !== "till_save_shift") return { data: null, error: { message: `Unknown function ${fn}` } };
+      const shift = args.p_shift as Row;
+      const tipOuts = Array.isArray(args.p_tip_outs) ? (args.p_tip_outs as Row[]) : [];
+      const shiftId = String(shift.id);
+      tables.shifts.set(shiftId, { ...tables.shifts.get(shiftId), ...shift });
+      for (const [id, row] of [...tables.tip_outs]) {
+        if (row.shift_id === shiftId) tables.tip_outs.delete(id);
+      }
+      for (const tipOut of tipOuts) tables.tip_outs.set(String(tipOut.id), { ...tipOut });
+      return { data: null, error: null };
     },
     storage: {
       from() {
@@ -187,6 +212,19 @@ describe("supabase book", () => {
     const withDay = await book.fetchAll(loaded);
     expect(withDay.days[0]?.pooled).toBe(true);
     expect(withDay.days[0]?.pooledShareCents).toBe(6400);
+
+    await book.upsertDay({
+      id: "replacement-day",
+      date: "2026-12-03",
+      pooled: true,
+      pooledShareCents: 3200,
+      createdAt: "2026-12-03T16:00:00.000Z",
+      updatedAt: "2026-12-03T18:00:00.000Z",
+    });
+    const replaced = await book.fetchAll(withDay);
+    expect(replaced.days).toHaveLength(1);
+    expect(replaced.days[0]?.id).toBe("replacement-day");
+    expect(replaced.days[0]?.pooledShareCents).toBe(3200);
   });
 
   it("removes the photo when the check is saved without one, and clears the account", async () => {
