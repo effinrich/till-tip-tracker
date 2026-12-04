@@ -23,6 +23,7 @@ function shift(partial: Partial<Shift> & Pick<Shift, "date" | "startMinutes" | "
     role: partial.role ?? "server",
     venue: partial.venue ?? "The Copper Tap",
     notes: "",
+    tipOuts: partial.tipOuts ?? [],
     createdAt: partial.date,
     updatedAt: partial.date,
     ...partial,
@@ -86,8 +87,71 @@ describe("summaries", () => {
     expect(summary.checkCount).toBe(1);
   });
 
-  it("starts the week on Monday", () => {
-    expect(startOfWeek("2026-12-03")).toBe("2026-11-30");
+  it("starts the week on Sunday and can run Monday through Sunday", () => {
+    expect(startOfWeek("2026-12-03")).toBe("2026-11-29");
+    expect(startOfWeek("2026-11-29")).toBe("2026-11-29");
+    expect(startOfWeek("2026-12-05")).toBe("2026-11-29");
+    expect(startOfWeek("2026-12-03", 1)).toBe("2026-11-30");
+  });
+
+  it("subtracts tip-out from the shift and from the day", () => {
+    const dinner = shift({
+      id: "dinner",
+      date: "2026-12-03",
+      startMinutes: 16 * 60,
+      endMinutes: 22 * 60,
+      tipOuts: [
+        { role: "bartender", amountCents: 2000 },
+        { role: "host", amountCents: 1000 },
+      ],
+    });
+    const entries = [
+      entry({ id: "a", shiftId: "dinner", occurredAt: new Date(2026, 11, 3, 18, 0).toISOString(), salesCents: 10000, cashTipCents: 0, cardTipCents: 8000 }),
+    ];
+    const now = new Date(2026, 11, 3, 23, 0);
+    const onShift = summarizeShift(entries, dinner, now);
+    expect(onShift.grossTipCents).toBe(8000);
+    expect(onShift.tipOutCents).toBe(3000);
+    expect(onShift.tipCents).toBe(5000);
+    expect(onShift.tipRate).toBeCloseTo(0.8);
+    expect(onShift.hourlyCents).toBe(Math.round(5000 / 6));
+
+    const day = summarizeRange(entries, [dinner], dayRange("2026-12-03"), now);
+    expect(day.tipCents).toBe(5000);
+    expect(day.grossTipCents).toBe(8000);
+    expect(day.tipOutCents).toBe(3000);
+  });
+
+  it("uses the pooled share for a day and still subtracts tip-out", () => {
+    const dinner = shift({
+      id: "dinner",
+      date: "2026-12-03",
+      startMinutes: 16 * 60,
+      endMinutes: 22 * 60,
+      tipOuts: [{ role: "bartender", amountCents: 1500 }],
+    });
+    const entries = [
+      entry({ shiftId: "dinner", occurredAt: new Date(2026, 11, 3, 18, 0).toISOString(), salesCents: 20000, cashTipCents: 0, cardTipCents: 4000 }),
+    ];
+    const now = new Date(2026, 11, 3, 23, 0);
+    const day = summarizeRange(entries, [dinner], dayRange("2026-12-03"), now, [
+      {
+        id: "day",
+        date: "2026-12-03",
+        pooled: true,
+        pooledShareCents: 5000,
+        createdAt: "2026-12-03T12:00:00.000Z",
+        updatedAt: "2026-12-03T12:00:00.000Z",
+      },
+    ]);
+    expect(day.pooledDayCount).toBe(1);
+    expect(day.pooledShareCents).toBe(5000);
+    expect(day.grossTipCents).toBe(5000);
+    expect(day.tipOutCents).toBe(1500);
+    expect(day.tipCents).toBe(3500);
+    expect(day.salesCents).toBe(20000);
+    expect(day.checkCount).toBe(1);
+    expect(day.tipRate).toBeCloseTo(5000 / 20000);
   });
 
   it("hides a comparison when the previous period was empty", () => {

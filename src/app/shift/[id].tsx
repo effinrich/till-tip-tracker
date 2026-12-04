@@ -5,8 +5,9 @@ import { Text, View } from "react-native";
 import { summarizeShift } from "@/data/calculations";
 import { minutesSince } from "@/data/dates";
 import { useDatabase } from "@/data/DatabaseProvider";
-import { useEntries, useShift } from "@/data/useTill";
+import { useDays, useEntries, useShift } from "@/data/useTill";
 import { nudge } from "@/feedback";
+import { DayPoolCard, isPooledDate } from "@/components/DayPool";
 import { CloseoutFigures, EntryRow } from "@/components/figures";
 import { ShiftFields, type ShiftDraft } from "@/components/ShiftFields";
 import { Button, Card, Header, IconButton, Screen } from "@/components/ui";
@@ -16,6 +17,7 @@ export default function ShiftDetailScreen() {
   const id = Array.isArray(params.id) ? params.id[0] : params.id;
   const shift = useShift(id);
   const entries = useEntries() ?? [];
+  const days = useDays();
   const { run } = useDatabase();
   const [override, setOverride] = useState<ShiftDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +33,7 @@ export default function ShiftDetailScreen() {
           role: shift.role,
           venue: shift.venue,
           notes: shift.notes,
+          tipOuts: shift.tipOuts,
         }
       : null);
 
@@ -91,13 +94,19 @@ export default function ShiftDetailScreen() {
         right={<IconButton label="Close" name="close" onPress={() => (router.canGoBack() ? router.back() : router.replace("/shifts"))} />}
       />
       <Card>
-        <CloseoutFigures summary={summary} label="Shift tip out" />
+        <CloseoutFigures summary={summary} label="Net tips" />
         {currentShift.endMinutes == null ? (
           <View className="mt-4">
             <Button label="Clock out" icon="stopwatch-outline" onPress={() => void clockOut()} />
           </View>
         ) : null}
       </Card>
+      <View className="mt-4">
+        <DayPoolCard date={currentShift.date} />
+        {isPooledDate(days, currentShift.date) ? (
+          <Text className="mt-3 font-outfit text-sm leading-5 text-mute">This shift still shows its own checks. The day total uses your pooled share.</Text>
+        ) : null}
+      </View>
       <View className="mt-6">
         <Text className="mb-1 font-outfit-medium text-xs uppercase tracking-widest text-mute">Checks</Text>
         {mine.length === 0 ? <Text className="py-3 font-outfit text-base text-mute">No checks on this shift yet.</Text> : null}

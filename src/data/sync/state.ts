@@ -8,11 +8,14 @@ export type SyncState = {
   /** Rows already on the device when this account first opened the book. Null until that moment is recorded. */
   legacyShiftIds: string[] | null;
   legacyEntryIds: string[] | null;
+  legacyDayDates: string[] | null;
   /** Null until the first successful pull decides which legacy rows are not in the account yet. */
   offerShiftIds: string[] | null;
   offerEntryIds: string[] | null;
+  offerDayDates: string[] | null;
   heldShiftIds: string[];
   heldEntryIds: string[];
+  heldDayDates: string[];
   outbox: OutboxOp[];
   lastSyncedAt: string | null;
 };
@@ -30,10 +33,13 @@ export function freshSyncState(userId: string): SyncState {
     uploadDecision: "pending",
     legacyShiftIds: null,
     legacyEntryIds: null,
+    legacyDayDates: null,
     offerShiftIds: null,
     offerEntryIds: null,
+    offerDayDates: null,
     heldShiftIds: [],
     heldEntryIds: [],
+    heldDayDates: [],
     outbox: [],
     lastSyncedAt: null,
   };
@@ -57,10 +63,13 @@ export function normalizeSyncState(value: unknown, userId: string): SyncState {
     uploadDecision: decision,
     legacyShiftIds: nullableIds(record.legacyShiftIds),
     legacyEntryIds: nullableIds(record.legacyEntryIds),
+    legacyDayDates: nullableIds(record.legacyDayDates),
     offerShiftIds: nullableIds(record.offerShiftIds),
     offerEntryIds: nullableIds(record.offerEntryIds),
+    offerDayDates: nullableIds(record.offerDayDates),
     heldShiftIds: stringList(record.heldShiftIds),
     heldEntryIds: stringList(record.heldEntryIds),
+    heldDayDates: stringList(record.heldDayDates),
     outbox: Array.isArray(record.outbox) ? record.outbox.map(parseOp).filter((op): op is OutboxOp => op !== null) : [],
     lastSyncedAt: typeof record.lastSyncedAt === "string" ? record.lastSyncedAt : null,
   };
@@ -122,6 +131,10 @@ function parseOp(value: unknown): OutboxOp | null {
   if (kind === "upsert-entry" || kind === "delete-entry") {
     const entryId = (value as { entryId?: unknown }).entryId;
     return typeof entryId === "string" ? { kind, entryId } : null;
+  }
+  if (kind === "upsert-day") {
+    const date = (value as { date?: unknown }).date;
+    return typeof date === "string" ? { kind, date } : null;
   }
   return null;
 }

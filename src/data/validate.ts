@@ -1,6 +1,28 @@
-import type { NewShift, NewTipEntry } from "@/data/types";
+import { isTipOutRole, type NewServiceDay, type NewShift, type NewTipEntry, type TipOut } from "@/data/types";
 
-export function assertShift(input: NewShift): void {
+const MAX_CENTS = 1_000_000_00;
+
+export function cleanTipOuts(value: TipOut[] | undefined): TipOut[] {
+  const list = value ?? [];
+  const seen = new Set<string>();
+  const cleaned: TipOut[] = [];
+  for (const item of list) {
+    if (!item || !isTipOutRole(item.role)) {
+      throw new Error("Choose a tip-out role.");
+    }
+    if (!Number.isInteger(item.amountCents) || item.amountCents < 0 || item.amountCents > MAX_CENTS) {
+      throw new Error("Enter tip-out amounts as dollars and cents.");
+    }
+    if (seen.has(item.role)) {
+      throw new Error("Each tip-out role is listed once.");
+    }
+    seen.add(item.role);
+    if (item.amountCents > 0) cleaned.push({ role: item.role, amountCents: item.amountCents });
+  }
+  return cleaned;
+}
+
+export function assertShift(input: NewShift): TipOut[] {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
     throw new Error("Choose a valid shift date.");
   }
@@ -14,6 +36,19 @@ export function assertShift(input: NewShift): void {
   }
   if (input.venue.trim().length > 80) {
     throw new Error("Keep the venue name under 80 characters.");
+  }
+  return cleanTipOuts(input.tipOuts);
+}
+
+export function assertDay(input: NewServiceDay): void {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
+    throw new Error("Choose a valid date.");
+  }
+  if (!Number.isInteger(input.pooledShareCents) || input.pooledShareCents < 0 || input.pooledShareCents > MAX_CENTS) {
+    throw new Error("Enter the pooled share as dollars and cents.");
+  }
+  if (typeof input.pooled !== "boolean") {
+    throw new Error("Choose whether this day is pooled.");
   }
 }
 

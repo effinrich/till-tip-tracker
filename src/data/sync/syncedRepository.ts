@@ -4,7 +4,7 @@ import { mergeBooks, type MergeOptions } from "@/data/sync/merge";
 import { enqueue, type OutboxOp } from "@/data/sync/outbox";
 import { readSnapshot, sameSnapshot } from "@/data/sync/snapshot";
 import { freshSyncState, type SyncState, type SyncStore, type UploadDecision } from "@/data/sync/state";
-import type { NewShift, NewTipEntry, Shift, TillSnapshot, TipEntry } from "@/data/types";
+import type { NewServiceDay, NewShift, NewTipEntry, ServiceDay, Shift, TillSnapshot, TipEntry } from "@/data/types";
 
 export type SyncSnapshot = {
   mode: "cloud";
@@ -71,15 +71,16 @@ export function createSyncedRepository(
   function status(): SyncSnapshot {
     const offerShifts = state.offerShiftIds;
     const offerEntries = state.offerEntryIds;
+    const offerDays = state.offerDayDates ?? [];
     const offerUpload =
       state.uploadDecision === "pending" &&
       offerShifts !== null &&
       offerEntries !== null &&
-      (offerShifts.length > 0 || offerEntries.length > 0);
+      (offerShifts.length > 0 || offerEntries.length > 0 || offerDays.length > 0);
     return {
       mode: "cloud",
       pending: state.outbox.length,
-      heldCount: state.heldShiftIds.length + state.heldEntryIds.length,
+      heldCount: state.heldShiftIds.length + state.heldEntryIds.length + state.heldDayDates.length,
       offerUpload,
       lastError,
       lastSyncedAt: state.lastSyncedAt,
@@ -95,20 +96,23 @@ export function createSyncedRepository(
     await syncStore.save(state);
   }
 
-  function releaseHold(kind: "shift" | "entry", id: string) {
+  function releaseHold(kind: "shift" | "entry" | "day", id: string) {
     if (kind === "shift") state.heldShiftIds = state.heldShiftIds.filter((item) => item !== id);
-    else state.heldEntryIds = state.heldEntryIds.filter((item) => item !== id);
+    else if (kind === "entry") state.heldEntryIds = state.heldEntryIds.filter((item) => item !== id);
+    else state.heldDayDates = state.heldDayDates.filter((item) => item !== id);
   }
 
-  function dropOffer(kind: "shift" | "entry", id: string) {
+  function dropOffer(kind: "shift" | "entry" | "day", id: string) {
     if (kind === "shift" && state.offerShiftIds) state.offerShiftIds = state.offerShiftIds.filter((item) => item !== id);
     if (kind === "entry" && state.offerEntryIds) state.offerEntryIds = state.offerEntryIds.filter((item) => item !== id);
+    if (kind === "day" && state.offerDayDates) state.offerDayDates = state.offerDayDates.filter((item) => item !== id);
     if (
       state.uploadDecision === "pending" &&
       state.offerShiftIds &&
       state.offerEntryIds &&
       state.offerShiftIds.length === 0 &&
-      state.offerEntryIds.length === 0
+      state.offerEntryIds.length === 0 &&
+      (state.offerDayDates ?? []).length === 0
     ) {
       state.uploadDecision = "empty";
     }
@@ -120,10 +124,13 @@ export function createSyncedRepository(
       dropLocalOnly: !pending,
       keepShiftIds: [...state.heldShiftIds, ...(pending ? (state.offerShiftIds ?? []) : [])],
       keepEntryIds: [...state.heldEntryIds, ...(pending ? (state.offerEntryIds ?? []) : [])],
+      keepDayDates: [...state.heldDayDates, ...(pending ? (state.offerDayDates ?? []) : [])],
       deletedShiftIds: idsOf(state.outbox, "delete-shift"),
       deletedEntryIds: idsOf(state.outbox, "delete-entry"),
+      deletedDayDates: [],
       pendingShiftIds: idsOf(state.outbox, "upsert-shift"),
       pendingEntryIds: idsOf(state.outbox, "upsert-entry"),
+      pendingDayDates: datesOf(state.outbox, "upsert-day"),
     };
   }
 
@@ -135,11 +142,16 @@ export function createSyncedRepository(
       if (state.uploadDecision === "pending" && state.offerShiftIds === null) {
         const localShiftIds = new Set(localBook.shifts.map((shift) => shift.id));
         const localEntryIds = new Set(localBook.entries.map((entry) => entry.id));
+        const localDayDates = new Set((localBook.days ?? []).map((day) => day.date));
         const remoteShiftIds = new Set(remote.shifts.map((shift) => shift.id));
         const remoteEntryIds = new Set(remote.entries.map((entry) => entry.id));
+        const remoteDayDates = new Set((remote.days ?? []).map((day) => day.date));
         state.offerShiftIds = (state.legacyShiftIds ?? []).filter((id) => localShiftIds.has(id) && !remoteShiftIds.has(id));
         state.offerEntryIds = (state.legacyEntryIds ?? []).filter((id) => localEntryIds.has(id) && !remoteEntryIds.has(id));
-        if (state.offerShiftIds.length === 0 && state.offerEntryIds.length === 0) state.uploadDecision = "empty";
+        state.offerDayDates = (state.legacyDayDates ?? []).filter((date) => localDayDates.has(date) && !remoteDayDates.has(date));
+        if (state.offerShiftIds.length === 0 && state.offerEntryIds.length === 0 && state.offerDayDates.length === 0) {
+          state.uploadDecision = "empty";
+        }
       }
       const merged = mergeBooks(localBook, remote, mergeOptions());
       state.lastSyncedAt = new Date().toISOString();
@@ -160,6 +172,7 @@ export function createSyncedRepository(
         if (item.kind === "clear-all" || item.kind === "replace-all") {
           state.heldShiftIds = [];
           state.heldEntryIds = [];
+          state.heldDayDates = [];
         }
         await saveState();
       });
@@ -180,12 +193,14 @@ export function createSyncedRepository(
         const snapshot = await readSnapshot(local);
         const heldShifts = new Set(state.heldShiftIds);
         const heldEntries = new Set(state.heldEntryIds);
+        const heldDays = new Set(state.heldDayDates);
         planned.push({
           op,
           kind: "replace-all",
           snapshot: {
             shifts: snapshot.shifts.filter((shift) => !heldShifts.has(shift.id)),
             entries: snapshot.entries.filter((entry) => !heldEntries.has(entry.id)),
+            days: (snapshot.days ?? []).filter((day) => !heldDays.has(day.date)),
           },
         });
       } else if (op.kind === "delete-shift") {
@@ -195,6 +210,9 @@ export function createSyncedRepository(
       } else if (op.kind === "upsert-shift") {
         const shift = await local.getShift(op.shiftId);
         if (shift) planned.push({ op, kind: "upsert-shift", shift });
+      } else if (op.kind === "upsert-day") {
+        const day = await local.getDay(op.date);
+        if (day) planned.push({ op, kind: "upsert-day", day });
       } else {
         const entry = await local.getEntry(op.entryId);
         if (entry) planned.push({ op, kind: "upsert-entry", entry });
@@ -222,6 +240,10 @@ export function createSyncedRepository(
     }
     if (item.kind === "upsert-shift") {
       await cloud.upsertShift(item.shift);
+      return;
+    }
+    if (item.kind === "upsert-day") {
+      await cloud.upsertDay(item.day);
       return;
     }
     await cloud.upsertEntry(item.entry);
@@ -276,10 +298,11 @@ export function createSyncedRepository(
     async start() {
       await localLock(async () => {
         state = (await syncStore.load(userId)) ?? freshSyncState(userId);
-        if (state.legacyShiftIds === null || state.legacyEntryIds === null) {
+        if (state.legacyShiftIds === null || state.legacyEntryIds === null || state.legacyDayDates === null) {
           const snapshot = await readSnapshot(local);
-          state.legacyShiftIds = snapshot.shifts.map((shift) => shift.id);
-          state.legacyEntryIds = snapshot.entries.map((entry) => entry.id);
+          if (state.legacyShiftIds === null) state.legacyShiftIds = snapshot.shifts.map((shift) => shift.id);
+          if (state.legacyEntryIds === null) state.legacyEntryIds = snapshot.entries.map((entry) => entry.id);
+          if (state.legacyDayDates === null) state.legacyDayDates = (snapshot.days ?? []).map((day) => day.date);
           await saveState();
         }
       });
@@ -294,13 +317,16 @@ export function createSyncedRepository(
         state.uploadDecision = "accepted";
         state.heldShiftIds = [];
         state.heldEntryIds = [];
+        state.heldDayDates = [];
         state.offerShiftIds = [];
         state.offerEntryIds = [];
+        state.offerDayDates = [];
         const deletes = state.outbox.filter((op) => op.kind === "delete-shift" || op.kind === "delete-entry");
         state.outbox = [
           ...deletes,
           ...snapshot.shifts.map((shift) => ({ kind: "upsert-shift" as const, shiftId: shift.id })),
           ...snapshot.entries.map((entry) => ({ kind: "upsert-entry" as const, entryId: entry.id })),
+          ...(snapshot.days ?? []).map((day) => ({ kind: "upsert-day" as const, date: day.date })),
         ];
         await saveState();
         emit(false);
@@ -311,14 +337,18 @@ export function createSyncedRepository(
       await localLock(async () => {
         const offerShifts = new Set(state.offerShiftIds ?? []);
         const offerEntries = new Set(state.offerEntryIds ?? []);
+        const offerDays = new Set(state.offerDayDates ?? []);
         state.heldShiftIds = [...offerShifts];
         state.heldEntryIds = [...offerEntries];
+        state.heldDayDates = [...offerDays];
         state.uploadDecision = "declined";
         state.offerShiftIds = [];
         state.offerEntryIds = [];
+        state.offerDayDates = [];
         state.outbox = state.outbox.filter((op) => {
           if (op.kind === "upsert-shift" || op.kind === "delete-shift") return !offerShifts.has(op.shiftId);
           if (op.kind === "upsert-entry" || op.kind === "delete-entry") return !offerEntries.has(op.entryId);
+          if (op.kind === "upsert-day") return !offerDays.has(op.date);
           return true;
         });
         await saveState();
@@ -331,13 +361,18 @@ export function createSyncedRepository(
         const snapshot = await readSnapshot(local);
         const heldShifts = new Set(state.heldShiftIds);
         const heldEntries = new Set(state.heldEntryIds);
+        const heldDays = new Set(state.heldDayDates);
         state.heldShiftIds = [];
         state.heldEntryIds = [];
+        state.heldDayDates = [];
         for (const shift of snapshot.shifts) {
           if (heldShifts.has(shift.id)) state.outbox = enqueue(state.outbox, { kind: "upsert-shift", shiftId: shift.id });
         }
         for (const entry of snapshot.entries) {
           if (heldEntries.has(entry.id)) state.outbox = enqueue(state.outbox, { kind: "upsert-entry", entryId: entry.id });
+        }
+        for (const day of snapshot.days ?? []) {
+          if (heldDays.has(day.date)) state.outbox = enqueue(state.outbox, { kind: "upsert-day", date: day.date });
         }
         await saveState();
         emit(false);
@@ -365,6 +400,11 @@ export function createSyncedRepository(
         await saveState();
       });
     },
+    listDays: () => local.listDays(),
+    getDay: (date) => local.getDay(date),
+    async saveDay(input) {
+      return localLock(() => writeDay(input));
+    },
     listEntries: () => local.listEntries(),
     getEntry: (id) => local.getEntry(id),
     async createEntry(input) {
@@ -391,8 +431,10 @@ export function createSyncedRepository(
         await local.replaceAll(snapshot);
         state.heldShiftIds = [];
         state.heldEntryIds = [];
+        state.heldDayDates = [];
         state.offerShiftIds = [];
         state.offerEntryIds = [];
+        state.offerDayDates = [];
         await queue({ kind: "replace-all" }, state.uploadDecision === "pending" ? "accepted" : undefined);
       });
     },
@@ -401,8 +443,10 @@ export function createSyncedRepository(
         await local.clearAll();
         state.heldShiftIds = [];
         state.heldEntryIds = [];
+        state.heldDayDates = [];
         state.offerShiftIds = [];
         state.offerEntryIds = [];
+        state.offerDayDates = [];
         state.uploadDecision = state.uploadDecision === "pending" ? "accepted" : state.uploadDecision;
         state.outbox = [{ kind: "clear-all" }];
         await saveState();
@@ -416,6 +460,14 @@ export function createSyncedRepository(
     state.outbox = enqueue(state.outbox, { kind: "upsert-shift", shiftId: shift.id });
     await saveState();
     return shift;
+  }
+
+  async function writeDay(input: NewServiceDay): Promise<ServiceDay> {
+    const day = await local.saveDay(input);
+    releaseHold("day", day.date);
+    state.outbox = enqueue(state.outbox, { kind: "upsert-day", date: day.date });
+    await saveState();
+    return day;
   }
 
   async function writeEntry(id: string | null, input: NewTipEntry): Promise<TipEntry> {
@@ -447,6 +499,7 @@ type Planned =
   | { op: OutboxOp; kind: "delete-shift"; id: string }
   | { op: OutboxOp; kind: "delete-entry"; id: string }
   | { op: OutboxOp; kind: "upsert-shift"; shift: Shift }
+  | { op: OutboxOp; kind: "upsert-day"; day: ServiceDay }
   | { op: OutboxOp; kind: "upsert-entry"; entry: TipEntry };
 
 function hasFull(state: SyncState): boolean {
@@ -457,18 +510,22 @@ function runnableOps(state: SyncState, parents: ReadonlyMap<string, string | nul
   if (state.uploadDecision === "pending" && state.offerShiftIds === null) {
     const legacyShifts = new Set(state.legacyShiftIds ?? []);
     const legacyEntries = new Set(state.legacyEntryIds ?? []);
+    const legacyDays = new Set(state.legacyDayDates ?? []);
     return state.outbox.filter((op) => {
       if (op.kind === "replace-all" || op.kind === "clear-all") return true;
       if ((op.kind === "upsert-shift" || op.kind === "delete-shift") && legacyShifts.has(op.shiftId)) return false;
       if ((op.kind === "upsert-entry" || op.kind === "delete-entry") && legacyEntries.has(op.entryId)) return false;
+      if (op.kind === "upsert-day" && legacyDays.has(op.date)) return false;
       return true;
     });
   }
   const pending = state.uploadDecision === "pending";
   const heldShifts = new Set(state.heldShiftIds);
   const heldEntries = new Set(state.heldEntryIds);
+  const heldDays = new Set(state.heldDayDates);
   const offerShifts = new Set(state.offerShiftIds ?? []);
   const offerEntries = new Set(state.offerEntryIds ?? []);
+  const offerDays = new Set(state.offerDayDates ?? []);
   return state.outbox.filter((op) => {
     if (op.kind === "replace-all" || op.kind === "clear-all") return true;
     if (op.kind === "upsert-shift" || op.kind === "delete-shift") {
@@ -482,6 +539,10 @@ function runnableOps(state: SyncState, parents: ReadonlyMap<string, string | nul
       if (parent && heldShifts.has(parent)) return false;
       if (pending && parent && offerShifts.has(parent)) return false;
     }
+    if (op.kind === "upsert-day") {
+      if (heldDays.has(op.date)) return false;
+      if (pending && offerDays.has(op.date)) return false;
+    }
     return true;
   });
 }
@@ -493,10 +554,15 @@ function idsOf(outbox: OutboxOp[], kind: "delete-shift" | "delete-entry" | "upse
   });
 }
 
+function datesOf(outbox: OutboxOp[], kind: "upsert-day"): string[] {
+  return outbox.flatMap((op) => (op.kind === kind ? [op.date] : []));
+}
+
 function rank(op: OutboxOp): number {
   if (op.kind === "clear-all" || op.kind === "replace-all") return 0;
   if (op.kind === "delete-entry") return 1;
   if (op.kind === "delete-shift") return 2;
   if (op.kind === "upsert-shift") return 3;
-  return 4;
+  if (op.kind === "upsert-day") return 4;
+  return 5;
 }

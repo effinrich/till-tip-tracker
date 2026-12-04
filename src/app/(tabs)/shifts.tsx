@@ -3,21 +3,25 @@ import { Text, View } from "react-native";
 
 import { compareShifts, summarizeShift } from "@/data/calculations";
 import { formatRangeLabel, startOfWeek, endOfWeek } from "@/data/dates";
-import { useEntries, useShifts } from "@/data/useTill";
+import { useDatabase } from "@/data/DatabaseProvider";
+import { useDays, useEntries, useShifts } from "@/data/useTill";
+import { isPooledDate } from "@/components/DayPool";
 import { ShiftCard } from "@/components/figures";
 import { Button, EmptyState, Header, Screen } from "@/components/ui";
 
 export default function ShiftsScreen() {
   const shifts = useShifts();
   const entries = useEntries();
+  const days = useDays();
+  const { weekStartsOn } = useDatabase();
   const now = new Date();
   const ordered = [...(shifts ?? [])].sort(compareShifts);
   const groups: { key: string; label: string; ids: string[] }[] = [];
   for (const shift of ordered) {
-    const key = startOfWeek(shift.date);
+    const key = startOfWeek(shift.date, weekStartsOn);
     const existing = groups.find((group) => group.key === key);
     if (existing) existing.ids.push(shift.id);
-    else groups.push({ key, label: formatRangeLabel(key, endOfWeek(shift.date)), ids: [shift.id] });
+    else groups.push({ key, label: formatRangeLabel(key, endOfWeek(shift.date, weekStartsOn)), ids: [shift.id] });
   }
 
   return (
@@ -38,7 +42,15 @@ export default function ShiftsScreen() {
               {group.ids.map((id) => {
                 const shift = ordered.find((item) => item.id === id);
                 if (!shift || !entries) return null;
-                return <ShiftCard key={id} shift={shift} summary={summarizeShift(entries, shift, now)} onPress={() => router.push(`/shift/${shift.id}`)} />;
+                return (
+                  <ShiftCard
+                    key={id}
+                    shift={shift}
+                    pooled={isPooledDate(days, shift.date)}
+                    summary={summarizeShift(entries, shift, now)}
+                    onPress={() => router.push(`/shift/${shift.id}`)}
+                  />
+                );
               })}
             </View>
           ))}

@@ -63,7 +63,7 @@ The app passes the Clerk session token to supabase-js with the `accessToken` opt
 
 1. Create a project at [supabase.com](https://supabase.com).
 2. Copy the project URL and the anon or publishable key into `.env`.
-3. Apply `supabase/migrations/20261203120000_till_book.sql`.
+3. Apply the migrations in `supabase/migrations`, in filename order. `20261203120000_till_book.sql` creates the book. `20261204120000_tip_outs_and_pooled_days.sql` adds tip-outs and pooled days.
 
 With the CLI, from this repo:
 
@@ -72,9 +72,9 @@ bunx supabase link --project-ref <project-ref>
 bunx supabase db push
 ```
 
-Or paste the migration into the Supabase SQL editor and run it once.
+Or paste each migration into the Supabase SQL editor and run it once, in filename order. If the first migration is already applied, run only `20261204120000_tip_outs_and_pooled_days.sql`.
 
-The migration creates `shifts`, `tip_entries`, and `receipts`. `user_id` defaults to the Clerk subject and policies limit every row to that id. Receipt photos go in a private Storage bucket named `receipts`, at `{clerk user id}/{entry id}.jpg`, with storage policies that only allow that folder.
+The first migration creates `shifts`, `tip_entries`, and `receipts`. The second adds `tip_outs` (bartender, host, busser, support amounts on a shift) and `service_days` (a pooled flag and the user's share for one calendar date). `user_id` defaults to the Clerk subject and policies limit every row to that id. Receipt photos go in a private Storage bucket named `receipts`, at `{clerk user id}/{entry id}.jpg`, with storage policies that only allow that folder.
 
 ### 4. Run the app
 

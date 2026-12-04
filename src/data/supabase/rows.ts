@@ -1,4 +1,4 @@
-import { isRole, type Shift, type TipEntry } from "@/data/types";
+import { isRole, isTipOutRole, readTipOuts, type ServiceDay, type Shift, type TipEntry, type TipOut } from "@/data/types";
 
 export type ShiftRow = {
   id: string;
@@ -23,6 +23,26 @@ export type EntryRow = {
   card_tip_cents: number;
   notes: string;
   ocr_text: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TipOutRow = {
+  id: string;
+  user_id: string;
+  shift_id: string;
+  role: string;
+  amount_cents: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ServiceDayRow = {
+  id: string;
+  user_id: string;
+  date: string;
+  pooled: boolean;
+  pooled_share_cents: number;
   created_at: string;
   updated_at: string;
 };
@@ -56,7 +76,7 @@ export function shiftToRow(shift: Shift, userId: string): ShiftRow {
   };
 }
 
-export function shiftFromRow(row: ShiftRow): Shift {
+export function shiftFromRow(row: ShiftRow, tipOuts: TipOut[] = []): Shift {
   return {
     id: row.id,
     date: asDate(row.date),
@@ -65,6 +85,62 @@ export function shiftFromRow(row: ShiftRow): Shift {
     role: isRole(row.role) ? row.role : "other",
     venue: row.venue,
     notes: row.notes,
+    tipOuts,
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+  };
+}
+
+export function tipOutId(shiftId: string, role: string): string {
+  return `${shiftId}:${role}`;
+}
+
+export function tipOutToRow(shift: Shift, tipOut: TipOut, userId: string): TipOutRow {
+  return {
+    id: tipOutId(shift.id, tipOut.role),
+    user_id: userId,
+    shift_id: shift.id,
+    role: tipOut.role,
+    amount_cents: tipOut.amountCents,
+    created_at: shift.updatedAt,
+    updated_at: shift.updatedAt,
+  };
+}
+
+export function tipOutsFromRows(rows: TipOutRow[]): Map<string, TipOut[]> {
+  const grouped = new Map<string, TipOut[]>();
+  for (const row of rows) {
+    const [tipOut] = readTipOuts([{ role: row.role, amountCents: row.amount_cents }]);
+    if (!tipOut || !isTipOutRole(tipOut.role)) continue;
+    const list = grouped.get(row.shift_id) ?? [];
+    list.push(tipOut);
+    grouped.set(row.shift_id, list);
+  }
+  return grouped;
+}
+
+export function serviceDayId(userId: string, date: string): string {
+  return `${userId}:${date}`;
+}
+
+export function dayToRow(day: ServiceDay, userId: string): ServiceDayRow {
+  return {
+    id: day.id,
+    user_id: userId,
+    date: day.date,
+    pooled: day.pooled,
+    pooled_share_cents: day.pooledShareCents,
+    created_at: day.createdAt,
+    updated_at: day.updatedAt,
+  };
+}
+
+export function dayFromRow(row: ServiceDayRow): ServiceDay {
+  return {
+    id: row.id,
+    date: asDate(row.date),
+    pooled: row.pooled === true,
+    pooledShareCents: row.pooled_share_cents,
     createdAt: asIso(row.created_at),
     updatedAt: asIso(row.updated_at),
   };

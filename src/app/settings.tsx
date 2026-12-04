@@ -3,13 +3,14 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { Text, View } from "react-native";
 
+import type { WeekStartsOn } from "@/data/dates";
 import { useDatabase } from "@/data/DatabaseProvider";
 import { buildDemo } from "@/data/seed";
 import { cloudOcrConfig, ocrPreference } from "@/ocr/config";
-import { Button, Card, Header, IconButton, Screen } from "@/components/ui";
+import { Button, Card, Header, IconButton, Screen, Segmented } from "@/components/ui";
 
 export default function SettingsScreen() {
-  const { run, sync } = useDatabase();
+  const { run, sync, weekStartsOn, setWeekStartsOn } = useDatabase();
   const { user } = useUser();
   const { signOut } = useAuth();
   const [confirm, setConfirm] = useState<"demo" | "clear" | null>(null);
@@ -86,6 +87,22 @@ export default function SettingsScreen() {
               <Button label="Upload the book kept on this device" variant="secondary" onPress={() => void sync.uploadHeld()} />
             ) : null}
             <Button label="Sign out" variant="danger" onPress={() => void signOutAndClose()} />
+          </View>
+        </Card>
+        <Card>
+          <Text className="font-fraunces text-2xl text-ink">Work week</Text>
+          <Text className="mt-2 font-outfit text-base leading-6 text-mute">
+            Weekly totals and the shifts list group {weekStartsOn === 0 ? "Sunday through Saturday" : "Monday through Sunday"}.
+          </Text>
+          <View className="mt-4">
+            <Segmented<WeekStartsOn>
+              value={weekStartsOn}
+              onChange={(value) => void setWeekStartsOn(value)}
+              options={[
+                { id: 0, label: "Sunday" },
+                { id: 1, label: "Monday" },
+              ]}
+            />
           </View>
         </Card>
         <Card>

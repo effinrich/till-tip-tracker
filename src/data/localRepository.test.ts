@@ -10,6 +10,7 @@ const input: NewShift = {
   role: "bartender",
   venue: "Halden Room",
   notes: "",
+  tipOuts: [{ role: "host", amountCents: 500 }],
 };
 
 function storage() {
@@ -31,6 +32,7 @@ function legacyShift(): Shift {
     role: "server",
     venue: "The Copper Tap",
     notes: "",
+    tipOuts: [],
     createdAt: "2026-12-01T10:00:00.000Z",
     updatedAt: "2026-12-01T10:00:00.000Z",
   };
@@ -56,6 +58,42 @@ describe("memory book", () => {
     expect(claimed.shifts.map((shift) => shift.id)).toEqual(["legacy-shift"]);
     expect(await book.repoFor("user_ada").listShifts()).toHaveLength(1);
     expect(await book.repoFor("user_ben").listShifts()).toEqual([]);
-    expect(await book.adoptLegacy("user_ben")).toEqual({ shifts: [], entries: [] });
+    expect(await book.adoptLegacy("user_ben")).toEqual({ shifts: [], entries: [], days: [] });
+  });
+
+  it("keeps tip-outs and a pooled day, and reads a shift saved before tip-outs", async () => {
+    const disk = storage();
+    disk.setItem(
+      "till.v1",
+      JSON.stringify({
+        shifts: [
+          {
+            id: "old",
+            date: "2026-12-02",
+            startMinutes: 600,
+            endMinutes: 900,
+            role: "server",
+            venue: "The Copper Tap",
+            notes: "",
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z",
+            userId: "user_ada",
+          },
+        ],
+        entries: [],
+      }),
+    );
+    const book = createMemoryBook(disk);
+    const ada = book.repoFor("user_ada");
+    expect((await ada.listShifts())[0]?.tipOuts).toEqual([]);
+    await ada.updateShift("old", { ...input, date: "2026-12-02", tipOuts: [{ role: "bartender", amountCents: 1200 }] });
+    expect((await ada.listShifts())[0]?.tipOuts).toEqual([{ role: "bartender", amountCents: 1200 }]);
+    const day = await ada.saveDay({ date: "2026-12-02", pooled: true, pooledShareCents: 4500 });
+    expect(day.pooled).toBe(true);
+    expect(await ada.listDays()).toEqual([day]);
+    expect(await book.getWeekStartsOn("user_ada")).toBe(0);
+    await book.setWeekStartsOn("user_ada", 1);
+    expect(await book.getWeekStartsOn("user_ada")).toBe(1);
+    expect(await book.getWeekStartsOn("user_ben")).toBe(0);
   });
 });

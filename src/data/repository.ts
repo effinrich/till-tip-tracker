@@ -1,4 +1,4 @@
-import type { NewShift, NewTipEntry, Shift, TipEntry, TipEntryListItem, TillSnapshot } from "@/data/types";
+import type { NewServiceDay, NewShift, NewTipEntry, ServiceDay, Shift, TipEntry, TipEntryListItem, TillSnapshot } from "@/data/types";
 
 /**
  * Persistence boundary for Till.
@@ -13,6 +13,9 @@ export interface TillRepository {
   createShift(input: NewShift): Promise<Shift>;
   updateShift(id: string, input: NewShift): Promise<Shift>;
   deleteShift(id: string): Promise<void>;
+  listDays(): Promise<ServiceDay[]>;
+  getDay(date: string): Promise<ServiceDay | null>;
+  saveDay(input: NewServiceDay): Promise<ServiceDay>;
   listEntries(): Promise<TipEntryListItem[]>;
   getEntry(id: string): Promise<TipEntry | null>;
   createEntry(input: NewTipEntry): Promise<TipEntry>;

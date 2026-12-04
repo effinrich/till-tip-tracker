@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { decodeBase64, encodeBase64 } from "@/data/base64";
 import type { CloudBook } from "@/data/sync/cloud";
 import type { TipEntry } from "@/data/types";
-import { entryFromRow, entryToRow, receiptPath, receiptToRow, shiftFromRow, shiftToRow, type EntryRow, type ReceiptRow, type ShiftRow } from "@/data/supabase/rows";
+import { dayFromRow, dayToRow, entryFromRow, entryToRow, receiptPath, receiptToRow, shiftFromRow, shiftToRow, tipOutToRow, tipOutsFromRows, type EntryRow, type ReceiptRow, type ServiceDayRow, type ShiftRow, type TipOutRow } from "@/data/supabase/rows";
 
 const BUCKET = "receipts";
 
@@ -48,6 +48,8 @@ export function createSupabaseBook(client: TillSupabase, userId: string, pageSiz
   return {
     async fetchAll(cached) {
       const shifts = await selectAll<ShiftRow>(client, "shifts", "*", "id", pageSize, "Could not load shifts.");
+      const tipOuts = tipOutsFromRows(await selectAll<TipOutRow>(client, "tip_outs", "*", "id", pageSize, "Could not load tip-outs."));
+      const days = await selectAll<ServiceDayRow>(client, "service_days", "*", "id", pageSize, "Could not load days.");
       const entries = await selectAll<EntryRow>(client, "tip_entries", "*", "id", pageSize, "Could not load checks.");
       const receipts = await selectAll<Pick<ReceiptRow, "entry_id" | "storage_path" | "updated_at">>(
         client,
@@ -72,12 +74,20 @@ export function createSupabaseBook(client: TillSupabase, userId: string, pageSiz
         photos.set(receipt.entry_id, encodeBase64(bytes));
       }
       return {
-        shifts: shifts.map(shiftFromRow),
+        shifts: shifts.map((row) => shiftFromRow(row, tipOuts.get(row.id) ?? [])),
         entries: entries.map((row) => entryFromRow(row, photos.get(row.id) ?? null)),
+        days: days.map(dayFromRow),
       };
     },
     async upsertShift(shift) {
       unwrap(await client.from("shifts").upsert(asRow(shiftToRow(shift, userId)), { onConflict: "id" }), "Could not save that shift.");
+      unwrap(await client.from("tip_outs").delete().eq("shift_id", shift.id), "Could not update tip-outs.");
+      for (const tipOut of shift.tipOuts ?? []) {
+        unwrap(
+          await client.from("tip_outs").upsert(asRow(tipOutToRow(shift, tipOut, userId)), { onConflict: "id" }),
+          "Could not save a tip-out.",
+        );
+      }
     },
     async deleteShift(id) {
       const now = new Date().toISOString();
@@ -85,7 +95,11 @@ export function createSupabaseBook(client: TillSupabase, userId: string, pageSiz
         await client.from("tip_entries").update({ shift_id: null, updated_at: now }).eq("shift_id", id),
         "Could not detach checks from that shift.",
       );
+      unwrap(await client.from("tip_outs").delete().eq("shift_id", id), "Could not delete tip-outs.");
       unwrap(await client.from("shifts").delete().eq("id", id), "Could not delete that shift.");
+    },
+    async upsertDay(day) {
+      unwrap(await client.from("service_days").upsert(asRow(dayToRow(day, userId)), { onConflict: "id" }), "Could not save that day.");
     },
     async upsertEntry(entry) {
       unwrap(await client.from("tip_entries").upsert(asRow(entryToRow(entry, userId)), { onConflict: "id" }), "Could not save that check.");
@@ -98,19 +112,29 @@ export function createSupabaseBook(client: TillSupabase, userId: string, pageSiz
     async replaceAll(snapshot) {
       const currentShifts = await selectAll<{ id: string }>(client, "shifts", "id", "id", pageSize, "Could not load shifts.");
       const currentEntries = await selectAll<{ id: string }>(client, "tip_entries", "id", "id", pageSize, "Could not load checks.");
+      const currentDays = await selectAll<{ id: string; date: string }>(client, "service_days", "id, date", "id", pageSize, "Could not load days.");
       const nextShifts = new Set(snapshot.shifts.map((shift) => shift.id));
       const nextEntries = new Set(snapshot.entries.map((entry) => entry.id));
+      const nextDates = new Set((snapshot.days ?? []).map((day) => day.date));
       for (const entry of currentEntries) {
         if (!nextEntries.has(entry.id)) await this.deleteEntry(entry.id);
       }
       for (const shift of currentShifts) {
         if (!nextShifts.has(shift.id)) await this.deleteShift(shift.id);
       }
+      for (const day of currentDays) {
+        if (!nextDates.has(day.date)) {
+          unwrap(await client.from("service_days").delete().eq("id", day.id), "Could not delete a day.");
+        }
+      }
       for (const shift of snapshot.shifts) await this.upsertShift(shift);
       for (const entry of snapshot.entries) await this.upsertEntry(entry);
+      for (const day of snapshot.days ?? []) await this.upsertDay(day);
     },
     async clearAll() {
       await removeFolder(client, userId);
+      unwrap(await client.from("tip_outs").delete().eq("user_id", userId), "Could not clear tip-outs.");
+      unwrap(await client.from("service_days").delete().eq("user_id", userId), "Could not clear days.");
       unwrap(await client.from("tip_entries").delete().eq("user_id", userId), "Could not clear checks.");
       unwrap(await client.from("shifts").delete().eq("user_id", userId), "Could not clear shifts.");
     },

@@ -1,7 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppState, Text, View } from "react-native";
 
+import type { WeekStartsOn } from "@/data/dates";
 import { openLocalStore } from "@/data/openRepository";
+import type { LocalStore } from "@/data/localStore";
 import type { TillRepository } from "@/data/repository";
 import { createSyncedRepository, type SyncSnapshot, type SyncedRepository } from "@/data/sync/syncedRepository";
 import { supabaseConfig } from "@/data/supabase/config";
@@ -27,6 +29,8 @@ type Ready = {
   revision: number;
   run: <T>(task: (repo: TillRepository) => Promise<T>) => Promise<T>;
   sync: SyncInfo;
+  weekStartsOn: WeekStartsOn;
+  setWeekStartsOn: (value: WeekStartsOn) => Promise<void>;
 };
 
 type DatabaseState =
@@ -65,11 +69,16 @@ export function DatabaseProvider({
   const [state, setState] = useState<DatabaseState>({ status: "loading" });
   const [revision, setRevision] = useState(0);
   const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot | null>(null);
+  const [weekStartsOn, setWeekStartsOnState] = useState<WeekStartsOn>(0);
+  const storeRef = useRef<LocalStore | null>(null);
 
   useEffect(() => {
     let active = true;
     openLocalStore()
       .then(async (store) => {
+        storeRef.current = store;
+        const week = await store.getWeekStartsOn(userId);
+        if (active) setWeekStartsOnState(week);
         await store.adoptLegacy(userId);
         const local = store.repoFor(userId);
         const config = supabaseConfig();
@@ -119,6 +128,14 @@ export function DatabaseProvider({
     };
   }, [cloud]);
 
+  const setWeekStartsOn = useCallback(
+    async (value: WeekStartsOn) => {
+      setWeekStartsOnState(value);
+      await storeRef.current?.setWeekStartsOn(userId, value);
+    },
+    [userId],
+  );
+
   const run = useCallback(
     async <T,>(task: (repo: TillRepository) => Promise<T>) => {
       if (state.status !== "ready") throw new Error("The till is still opening.");
@@ -143,8 +160,8 @@ export function DatabaseProvider({
 
   const value = useMemo<Ready | null>(() => {
     if (state.status !== "ready") return null;
-    return { repo: state.repo, revision, run, sync };
-  }, [state, revision, run, sync]);
+    return { repo: state.repo, revision, run, sync, weekStartsOn, setWeekStartsOn };
+  }, [state, revision, run, sync, weekStartsOn, setWeekStartsOn]);
 
   if (state.status === "loading") {
     return (

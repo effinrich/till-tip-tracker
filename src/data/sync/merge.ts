@@ -1,14 +1,17 @@
-import type { Shift, TillSnapshot, TipEntry } from "@/data/types";
+import type { ServiceDay, Shift, TillSnapshot, TipEntry } from "@/data/types";
 
 export type MergeOptions = {
   /** When true, local rows missing from the remote book are dropped unless they are kept or pending. */
   dropLocalOnly: boolean;
   keepShiftIds: string[];
   keepEntryIds: string[];
+  keepDayDates: string[];
   deletedShiftIds: string[];
   deletedEntryIds: string[];
+  deletedDayDates: string[];
   pendingShiftIds: string[];
   pendingEntryIds: string[];
+  pendingDayDates: string[];
 };
 
 export function isNewer(left: string, right: string): boolean {
@@ -24,7 +27,8 @@ export function mergeBooks(local: TillSnapshot, remote: TillSnapshot, options: M
   const entries = mergeEntries(local.entries, remote.entries, options).map((entry) =>
     entry.shiftId && !shiftIds.has(entry.shiftId) ? { ...entry, shiftId: null } : entry,
   );
-  return { shifts, entries };
+  const days = mergeDays(local.days ?? [], remote.days ?? [], options);
+  return { shifts, entries, days };
 }
 
 function mergeShifts(local: Shift[], remote: Shift[], options: MergeOptions): Shift[] {
@@ -50,6 +54,35 @@ function mergeShifts(local: Shift[], remote: Shift[], options: MergeOptions): Sh
     if (seen.has(localShift.id) || deleted.has(localShift.id)) continue;
     if (keep.has(localShift.id) || pending.has(localShift.id) || !options.dropLocalOnly) {
       result.push({ ...localShift });
+    }
+  }
+
+  return result;
+}
+
+function mergeDays(local: ServiceDay[], remote: ServiceDay[], options: MergeOptions): ServiceDay[] {
+  const deleted = new Set(options.deletedDayDates);
+  const pending = new Set(options.pendingDayDates);
+  const keep = new Set(options.keepDayDates);
+  const localByDate = new Map(local.map((day) => [day.date, day]));
+  const seen = new Set<string>();
+  const result: ServiceDay[] = [];
+
+  for (const remoteDay of remote) {
+    if (deleted.has(remoteDay.date)) continue;
+    seen.add(remoteDay.date);
+    const localDay = localByDate.get(remoteDay.date);
+    if (localDay && (pending.has(remoteDay.date) || isNewer(localDay.updatedAt, remoteDay.updatedAt))) {
+      result.push({ ...localDay });
+    } else {
+      result.push({ ...remoteDay });
+    }
+  }
+
+  for (const localDay of local) {
+    if (seen.has(localDay.date) || deleted.has(localDay.date)) continue;
+    if (keep.has(localDay.date) || pending.has(localDay.date) || !options.dropLocalOnly) {
+      result.push({ ...localDay });
     }
   }
 

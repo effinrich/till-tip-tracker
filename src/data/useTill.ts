@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { useDatabase } from "@/data/DatabaseProvider";
-import type { Shift, TipEntry, TipEntryListItem } from "@/data/types";
+import type { ServiceDay, Shift, TipEntry, TipEntryListItem } from "@/data/types";
 
 export function useShifts(): Shift[] | null {
   const { repo, revision } = useDatabase();
@@ -16,6 +16,21 @@ export function useShifts(): Shift[] | null {
     };
   }, [repo, revision]);
   return shifts;
+}
+
+export function useDays(): ServiceDay[] | null {
+  const { repo, revision } = useDatabase();
+  const [days, setDays] = useState<ServiceDay[] | null>(null);
+  useEffect(() => {
+    let active = true;
+    repo.listDays().then((rows) => {
+      if (active) setDays(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, [repo, revision]);
+  return days;
 }
 
 export function useEntries(): TipEntryListItem[] | null {

@@ -72,9 +72,11 @@ function fakeClient() {
   const tables: Record<string, Map<string, Row>> = {
     shifts: new Map(),
     tip_entries: new Map(),
+    tip_outs: new Map(),
+    service_days: new Map(),
     receipts: new Map(),
   };
-  const keys: Record<string, string> = { shifts: "id", tip_entries: "id", receipts: "entry_id" };
+  const keys: Record<string, string> = { shifts: "id", tip_entries: "id", tip_outs: "id", service_days: "id", receipts: "entry_id" };
   const files = new Map<string, Uint8Array>();
   const removals: string[][] = [];
   let downloads = 0;
@@ -128,6 +130,10 @@ const shift: Shift = {
   role: "server",
   venue: "The Copper Tap",
   notes: "",
+  tipOuts: [
+    { role: "bartender", amountCents: 2000 },
+    { role: "host", amountCents: 800 },
+  ],
   createdAt: "2026-12-03T16:00:00.000Z",
   updatedAt: "2026-12-03T16:00:00.000Z",
 };
@@ -164,6 +170,23 @@ describe("supabase book", () => {
     const loaded = await book.fetchAll();
     expect(loaded.entries[0]?.receiptBase64).toBe(photo);
     expect(loaded.shifts[0]?.venue).toBe("The Copper Tap");
+    expect(loaded.shifts[0]?.tipOuts).toEqual([
+      { role: "bartender", amountCents: 2000 },
+      { role: "host", amountCents: 800 },
+    ]);
+    expect(tables.tip_outs.get("shift-1:bartender")?.user_id).toBe("user_2abc");
+
+    await book.upsertDay({
+      id: "user_2abc:2026-12-03",
+      date: "2026-12-03",
+      pooled: true,
+      pooledShareCents: 6400,
+      createdAt: "2026-12-03T16:00:00.000Z",
+      updatedAt: "2026-12-03T16:00:00.000Z",
+    });
+    const withDay = await book.fetchAll(loaded);
+    expect(withDay.days[0]?.pooled).toBe(true);
+    expect(withDay.days[0]?.pooledShareCents).toBe(6400);
   });
 
   it("removes the photo when the check is saved without one, and clears the account", async () => {
@@ -177,7 +200,7 @@ describe("supabase book", () => {
 
     await book.upsertEntry(check(encodeBase64(new Uint8Array([9]))));
     await book.clearAll();
-    expect(await book.fetchAll()).toEqual({ shifts: [], entries: [] });
+    expect(await book.fetchAll()).toEqual({ shifts: [], entries: [], days: [] });
     expect(files.size).toBe(0);
   });
 

@@ -31,15 +31,18 @@ export function addMonths(value: string, count: number): string {
   return localDateString(date);
 }
 
-export function startOfWeek(value: string): string {
+/** 0 is Sunday, 1 is Monday. Weeks run seven days from that weekday. */
+export type WeekStartsOn = 0 | 1;
+
+export function startOfWeek(value: string, weekStartsOn: WeekStartsOn = 0): string {
   const date = parseLocalDate(value);
   const weekday = date.getDay();
-  const delta = weekday === 0 ? -6 : 1 - weekday;
-  return addDays(value, delta);
+  const delta = (weekday - weekStartsOn + 7) % 7;
+  return addDays(value, -delta);
 }
 
-export function endOfWeek(value: string): string {
-  return addDays(startOfWeek(value), 6);
+export function endOfWeek(value: string, weekStartsOn: WeekStartsOn = 0): string {
+  return addDays(startOfWeek(value, weekStartsOn), 6);
 }
 
 export function startOfMonth(value: string): string {
@@ -157,4 +160,8 @@ export function formatRangeLabel(start: string, end: string): string {
 
 export function rangesOverlap(left: TimeRange, right: TimeRange): boolean {
   return left.start.getTime() <= right.end.getTime() && right.start.getTime() <= left.end.getTime();
+}
+
+export function dateOverlapsRange(date: string, range: TimeRange): boolean {
+  return rangesOverlap(dayRange(date), range);
 }

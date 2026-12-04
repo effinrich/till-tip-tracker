@@ -4,7 +4,7 @@ import { createMemoryBook } from "@/data/localRepository";
 import type { CloudBook } from "@/data/sync/cloud";
 import { createSyncedRepository } from "@/data/sync/syncedRepository";
 import { createMemorySyncStore } from "@/data/sync/state";
-import type { NewShift, NewTipEntry, Shift, TillSnapshot, TipEntry } from "@/data/types";
+import type { NewShift, NewTipEntry, ServiceDay, Shift, TillSnapshot, TipEntry } from "@/data/types";
 
 const shiftInput: NewShift = {
   date: "2026-12-03",
@@ -13,6 +13,7 @@ const shiftInput: NewShift = {
   role: "server",
   venue: "The Copper Tap",
   notes: "",
+  tipOuts: [],
 };
 
 const entryInput: NewTipEntry = {
@@ -26,13 +27,14 @@ const entryInput: NewTipEntry = {
   receiptBase64: "aGVsbG8=",
 };
 
-function memoryCloud(initial: TillSnapshot = { shifts: [], entries: [] }): CloudBook & {
+function memoryCloud(initial: TillSnapshot = { shifts: [], entries: [], days: [] }): CloudBook & {
   failNext(times?: number): void;
   set(snapshot: TillSnapshot): void;
   snapshot(): TillSnapshot;
 } {
-  let shifts = initial.shifts.map((shift) => ({ ...shift }));
+  let shifts = initial.shifts.map((shift) => ({ ...shift, tipOuts: shift.tipOuts ?? [] }));
   let entries = initial.entries.map((entry) => ({ ...entry }));
+  let days = (initial.days ?? []).map((day) => ({ ...day }));
   let failures = 0;
   const boom = () => {
     if (failures > 0) {
@@ -45,11 +47,16 @@ function memoryCloud(initial: TillSnapshot = { shifts: [], entries: [] }): Cloud
       failures = times;
     },
     set(snapshot: TillSnapshot) {
-      shifts = snapshot.shifts.map((shift) => ({ ...shift }));
+      shifts = snapshot.shifts.map((shift) => ({ ...shift, tipOuts: shift.tipOuts ?? [] }));
       entries = snapshot.entries.map((entry) => ({ ...entry }));
+      days = (snapshot.days ?? []).map((day) => ({ ...day }));
     },
     snapshot() {
-      return { shifts: shifts.map((shift) => ({ ...shift })), entries: entries.map((entry) => ({ ...entry })) };
+      return {
+        shifts: shifts.map((shift) => ({ ...shift })),
+        entries: entries.map((entry) => ({ ...entry })),
+        days: days.map((day) => ({ ...day })),
+      };
     },
     async fetchAll() {
       boom();
@@ -64,6 +71,10 @@ function memoryCloud(initial: TillSnapshot = { shifts: [], entries: [] }): Cloud
       shifts = shifts.filter((item) => item.id !== id);
       entries = entries.map((entry) => (entry.shiftId === id ? { ...entry, shiftId: null } : entry));
     },
+    async upsertDay(day: ServiceDay) {
+      boom();
+      days = [...days.filter((item) => item.date !== day.date), { ...day }];
+    },
     async upsertEntry(entry: TipEntry) {
       boom();
       if (entry.shiftId && !shifts.some((item) => item.id === entry.shiftId)) throw new Error("shift missing");
@@ -75,13 +86,15 @@ function memoryCloud(initial: TillSnapshot = { shifts: [], entries: [] }): Cloud
     },
     async replaceAll(snapshot: TillSnapshot) {
       boom();
-      shifts = snapshot.shifts.map((shift) => ({ ...shift }));
+      shifts = snapshot.shifts.map((shift) => ({ ...shift, tipOuts: shift.tipOuts ?? [] }));
       entries = snapshot.entries.map((entry) => ({ ...entry }));
+      days = (snapshot.days ?? []).map((day) => ({ ...day }));
     },
     async clearAll() {
       boom();
       shifts = [];
       entries = [];
+      days = [];
     },
   };
 }
@@ -175,11 +188,12 @@ describe("synced repository", () => {
     cloud.set({
       shifts: [{ ...shift, venue: "Halden Room", updatedAt: "2099-01-01T00:00:00.000Z" }],
       entries: remote.entries,
+      days: remote.days,
     });
     await repo.flush();
     expect((await repo.listShifts())[0]?.venue).toBe("Halden Room");
 
-    cloud.set({ shifts: [], entries: [] });
+    cloud.set({ shifts: [], entries: [], days: [] });
     await repo.flush();
     expect(await local.listShifts()).toEqual([]);
   });
@@ -191,7 +205,7 @@ describe("synced repository", () => {
     await repo.flush();
     await repo.clearAll();
     await repo.flush();
-    expect(cloud.snapshot()).toEqual({ shifts: [], entries: [] });
+    expect(cloud.snapshot()).toEqual({ shifts: [], entries: [], days: [] });
 
     const replacement: TillSnapshot = {
       shifts: [
@@ -203,6 +217,7 @@ describe("synced repository", () => {
         },
       ],
       entries: [],
+      days: [],
     };
     await repo.replaceAll(replacement);
     await repo.flush();
@@ -217,8 +232,9 @@ describe("synced repository", () => {
     await repo.replaceAll({
       shifts: [{ ...shift, id: "replacement", venue: "Replacement" }],
       entries: [],
+      days: [],
     });
-    cloud.set({ shifts: [{ ...shift, id: "remote-only", venue: "Remote" }], entries: [] });
+    cloud.set({ shifts: [{ ...shift, id: "remote-only", venue: "Remote" }], entries: [], days: [] });
     await repo.start();
     expect((await repo.listShifts()).map((item) => item.id)).toEqual(["replacement"]);
     expect(cloud.snapshot().shifts.map((item) => item.id)).toEqual(["replacement"]);
@@ -254,7 +270,7 @@ describe("synced repository", () => {
     await repo.start();
     const shift = await repo.createShift(shiftInput);
     await repo.flush();
-    cloud.set({ shifts: [], entries: [] });
+    cloud.set({ shifts: [], entries: [], days: [] });
     await repo.createEntry({ ...entryInput, shiftId: shift.id });
     await repo.flush();
     expect(await repo.listShifts()).toEqual([]);

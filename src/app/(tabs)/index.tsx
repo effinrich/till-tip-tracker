@@ -7,8 +7,9 @@ import { activeShift, latestShift, summarizeRange, summarizeShift } from "@/data
 import { dayRange, formatClock, formatHours, formatLongDate, fromIso, localDateString, toIso } from "@/data/dates";
 import { useDatabase } from "@/data/DatabaseProvider";
 import { buildDemo } from "@/data/seed";
-import { useEntries, useShifts } from "@/data/useTill";
+import { useDays, useEntries, useShifts } from "@/data/useTill";
 import { roleLabel, type Shift } from "@/data/types";
+import { DayPoolCard, isPooledDate } from "@/components/DayPool";
 import { CloseoutFigures, closeoutPlainText, EntryRow } from "@/components/figures";
 import { DateStepper, TimeStepper } from "@/components/Pickers";
 import { Button, Card, EmptyState, Header, IconButton, Screen, Segmented } from "@/components/ui";
@@ -20,6 +21,7 @@ export default function TodayScreen() {
   const today = localDateString(now);
   const shifts = useShifts();
   const entries = useEntries();
+  const days = useDays();
   const { run } = useDatabase();
   const [mode, setMode] = useState<Mode>("today");
   const [copied, setCopied] = useState(false);
@@ -35,7 +37,7 @@ export default function TodayScreen() {
 
   const rangeStart = new Date(toIso(startDate, startMinutes));
   const rangeEnd = new Date(toIso(endDate, endMinutes));
-  const summary = !entries || !shifts
+  const summary = !entries || !shifts || !days
     ? null
     : mode === "shift"
       ? shift
@@ -44,8 +46,8 @@ export default function TodayScreen() {
       : mode === "range"
         ? rangeEnd.getTime() < rangeStart.getTime()
           ? null
-          : summarizeRange(entries, shifts, { start: rangeStart, end: rangeEnd }, now)
-        : summarizeRange(entries, shifts, dayRange(today), now);
+          : summarizeRange(entries, shifts, { start: rangeStart, end: rangeEnd }, now, days)
+        : summarizeRange(entries, shifts, dayRange(today), now, days);
 
   const listed = !entries
     ? []
@@ -80,7 +82,7 @@ export default function TodayScreen() {
     }
   }
 
-  if (!entries || !shifts) {
+  if (!entries || !shifts || !days) {
     return (
       <Screen>
         <Header eyebrow="Till" title={formatLongDate(now)} />
@@ -155,6 +157,11 @@ export default function TodayScreen() {
               </View>
             ) : null}
           </Card>
+          {mode === "today" ? <DayPoolCard date={today} /> : null}
+          {mode === "shift" && shift ? <DayPoolCard date={shift.date} /> : null}
+          {mode === "shift" && shift && isPooledDate(days, shift.date) ? (
+            <Text className="font-outfit text-sm leading-5 text-mute">This shift still shows its own checks. The day total uses your pooled share.</Text>
+          ) : null}
           <View className="flex-row gap-3">
             <View className="flex-1">
               <Button label="Scan" icon="camera-outline" onPress={() => router.push("/scan")} />

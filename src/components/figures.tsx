@@ -8,13 +8,20 @@ import { entryTips } from "@/data/calculations";
 import type { Shift, TipEntryListItem } from "@/data/types";
 import { roleLabel } from "@/data/types";
 import { HeroMoney, PercentPill } from "@/components/Money";
+import { PooledMark } from "@/components/DayPool";
 import { Card, cx } from "@/components/ui";
 
 export function CloseoutFigures({ summary, label }: { summary: Summary; label: string }) {
+  const checkTips = summary.grossTipCents - summary.pooledShareCents;
+  const pooled = summary.pooledDayCount > 0;
   return (
     <View>
-      <Text className="font-outfit-medium text-xs uppercase tracking-widest text-mute">{label}</Text>
+      <View className="flex-row items-center gap-2">
+        <Text className="font-outfit-medium text-xs uppercase tracking-widest text-mute">{label}</Text>
+        {pooled ? <PooledMark /> : null}
+      </View>
       <HeroMoney cents={summary.tipCents} />
+      <Text className="mt-1 font-outfit text-sm text-mute">{breakdownLine(summary, checkTips, pooled)}</Text>
       <View className="mt-2 flex-row flex-wrap items-center gap-2">
         <Text className="font-outfit text-base text-ink">Sales {formatMoney(summary.salesCents)}</Text>
         <PercentPill ratio={summary.tipRate} />
@@ -37,10 +44,22 @@ export function CloseoutFigures({ summary, label }: { summary: Summary; label: s
   );
 }
 
+function breakdownLine(summary: Summary, checkTips: number, pooled: boolean): string {
+  const tipOut = `Tip-out ${formatMoney(summary.tipOutCents)}`;
+  if (!pooled) return `Gross ${formatMoney(summary.grossTipCents)} · ${tipOut}`;
+  if (checkTips > 0) {
+    return `Share ${formatMoney(summary.pooledShareCents)} · Other tips ${formatMoney(checkTips)} · ${tipOut}`;
+  }
+  return `Share ${formatMoney(summary.pooledShareCents)} · ${tipOut}`;
+}
+
 export function closeoutPlainText(title: string, summary: Summary): string {
+  const checkTips = summary.grossTipCents - summary.pooledShareCents;
   const lines = [
     title,
-    `Tips ${formatMoney(summary.tipCents)} (Cash ${formatMoney(summary.cashTipCents)} · Card ${formatMoney(summary.cardTipCents)})`,
+    `Net ${formatMoney(summary.tipCents)}`,
+    breakdownLine(summary, checkTips, summary.pooledDayCount > 0),
+    `Cash ${formatMoney(summary.cashTipCents)} · Card ${formatMoney(summary.cardTipCents)}`,
     `Sales ${formatMoney(summary.salesCents)} · ${formatPercent(summary.tipRate)}`,
   ];
   if (summary.hours != null && summary.hourlyCents != null) {
@@ -61,7 +80,7 @@ export function BarChart({
   return (
     <View className="h-40 flex-row items-end gap-1">
       {bars.map((bar) => {
-        const height = bar.cents === 0 ? 4 : Math.max(8, Math.round((bar.cents / max) * 112));
+        const height = bar.cents <= 0 ? 4 : Math.max(8, Math.round((bar.cents / max) * 112));
         return (
           <Pressable key={bar.key} accessibilityRole="button" onPress={() => onPress?.(bar.key)} className="flex-1 items-center">
             <View className="h-28 w-full justify-end">
@@ -94,16 +113,19 @@ export function EntryRow({ entry, onPress }: { entry: TipEntryListItem; onPress:
   );
 }
 
-export function ShiftCard({ shift, summary, onPress }: { shift: Shift; summary: Summary; onPress: () => void }) {
+export function ShiftCard({ shift, summary, pooled = false, onPress }: { shift: Shift; summary: Summary; pooled?: boolean; onPress: () => void }) {
   const open = shift.endMinutes == null;
   return (
     <Pressable onPress={onPress} className="active:opacity-80">
       <Card>
         <View className="flex-row items-start justify-between gap-3">
           <View className="flex-1">
-            <Text className="font-outfit-medium text-xs uppercase tracking-widest text-mute">
-              {formatDayHeading(shift.date)} · {roleLabel(shift.role)}
-            </Text>
+            <View className="flex-row flex-wrap items-center gap-2">
+              <Text className="font-outfit-medium text-xs uppercase tracking-widest text-mute">
+                {formatDayHeading(shift.date)} · {roleLabel(shift.role)}
+              </Text>
+              {pooled ? <PooledMark /> : null}
+            </View>
             <Text className="mt-1 font-fraunces text-2xl text-ink">{shift.venue || "No venue"}</Text>
             <Text className="mt-1 font-outfit text-sm text-mute">
               {formatClock(shift.startMinutes)} – {open ? "on the floor" : formatClock(shift.endMinutes ?? shift.startMinutes)}
@@ -113,6 +135,9 @@ export function ShiftCard({ shift, summary, onPress }: { shift: Shift; summary: 
           <View className="items-end">
             <Text className="font-outfit-semibold text-base text-ink">{formatMoney(summary.tipCents)}</Text>
             <Text className="mt-1 font-outfit text-xs text-mute">{formatPercent(summary.tipRate)}</Text>
+            {summary.tipOutCents > 0 ? (
+              <Text className="mt-1 font-outfit text-xs text-mute">Tip-out {formatMoney(summary.tipOutCents)}</Text>
+            ) : null}
           </View>
         </View>
       </Card>
