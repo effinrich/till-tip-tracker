@@ -378,6 +378,17 @@ export function createSyncedRepository(
     async createShift(input) {
       return localLock(() => writeShift(null, input));
     },
+    async createShiftWithEntry(input, entry) {
+      return localLock(async () => {
+        const saved = await local.createShiftWithEntry(input, entry);
+        releaseHold("shift", saved.shift.id);
+        releaseHold("entry", saved.entry.id);
+        state.outbox = enqueue(state.outbox, { kind: "upsert-shift", shiftId: saved.shift.id });
+        state.outbox = enqueue(state.outbox, { kind: "upsert-entry", entryId: saved.entry.id });
+        await saveState();
+        return saved;
+      });
+    },
     async updateShift(id, input) {
       return localLock(() => writeShift(id, input));
     },

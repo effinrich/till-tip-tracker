@@ -46,6 +46,11 @@ export function summarize(entries: TipEntryListItem[], hours: number | null): Su
   };
 }
 
+function shiftMeetsRange(shift: Shift, range: TimeRange, now: Date): boolean {
+  const interval = shiftInterval(shift, now);
+  return interval.start.getTime() < range.end.getTime() && range.start.getTime() < interval.end.getTime();
+}
+
 function withTakeHome(base: Summary, tipOutCents: number, shareCents: number | null, takeHome: TakeHome): Summary {
   const grossTipCents = base.grossTipCents;
   const net = grossTipCents - tipOutCents;
@@ -145,16 +150,17 @@ export function summarizeRange(
     };
     const dayEntries = entriesInRange(entries, intersection);
     const daySummary = summarize(dayEntries, null);
-    const dayShifts = shifts.filter((shift) => shift.date === date);
+    const dayShifts = shifts.filter((shift) => shift.date === date && shiftMeetsRange(shift, intersection, now));
     const dayTipOut = dayShifts.reduce((sum, shift) => sum + tipOutTotal(shift.tipOuts), 0);
     const pool = pools.find((item) => item.date === date && item.pooled);
+    const coversDay = range.start.getTime() <= day.start.getTime() && range.end.getTime() >= day.end.getTime();
     grossTipCents += daySummary.grossTipCents;
     tipOutCents += dayTipOut;
     cashTipCents += daySummary.cashTipCents;
     cardTipCents += daySummary.cardTipCents;
     salesCents += daySummary.salesCents;
     checkCount += daySummary.checkCount;
-    if (pool) {
+    if (pool && coversDay) {
       pooledDays += 1;
       takeHomeCents += pool.shareCents;
     } else {

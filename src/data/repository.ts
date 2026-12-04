@@ -1,5 +1,7 @@
 import type { DayPool, NewShift, NewTipEntry, Preferences, Shift, TipEntry, TipEntryListItem, TipOutRule, TipOutRuleInput, TillSnapshot } from "@/data/types";
 
+export type ShiftReviewEntry = Omit<NewTipEntry, "shiftId">;
+
 /**
  * Persistence boundary for Till.
  *
@@ -11,6 +13,7 @@ export interface TillRepository {
   listShifts(): Promise<Shift[]>;
   getShift(id: string): Promise<Shift | null>;
   createShift(input: NewShift): Promise<Shift>;
+  createShiftWithEntry(input: NewShift, entry: ShiftReviewEntry): Promise<{ shift: Shift; entry: TipEntry }>;
   updateShift(id: string, input: NewShift): Promise<Shift>;
   deleteShift(id: string): Promise<void>;
   listEntries(): Promise<TipEntryListItem[]>;

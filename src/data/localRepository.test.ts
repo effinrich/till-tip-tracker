@@ -89,4 +89,21 @@ describe("memory book", () => {
     expect((await reloaded.getPreferences()).weekStartsOn).toBe(0);
     expect((await reloaded.getPreferences()).rulesConfigured).toBe(true);
   });
+
+  it("does not keep a shift when the review check is invalid", async () => {
+    const book = createMemoryBook(storage());
+    const ada = book.repoFor("user_ada");
+    await expect(
+      ada.createShiftWithEntry(input, {
+        occurredAt: "2026-12-03T20:00:00.000Z",
+        salesCents: 0,
+        cashTipCents: 0,
+        cardTipCents: 0,
+        notes: "",
+        ocrText: null,
+        receiptBase64: null,
+      }),
+    ).rejects.toThrow(/sale or a tip/);
+    expect(await ada.listShifts()).toEqual([]);
+  });
 });

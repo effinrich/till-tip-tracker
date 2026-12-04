@@ -69,12 +69,36 @@ export function matchedBasis(names: string[], sales: { category: string; salesCe
   return names.reduce((sum, name) => sum + (amounts.get(categoryKey(name)) ?? 0), 0);
 }
 
+export type CategoryCoverage = "none" | "partial" | "complete";
+
+/** None of the named categories have a row, some do, or every name has one. */
+export function categoryCoverage(names: string[], sales: { category: string; salesCents: number }[]): CategoryCoverage {
+  if (names.length === 0 || sales.length === 0) return "none";
+  const keys = new Set(sales.map((sale) => categoryKey(sale.category)).filter((key) => key.length > 0));
+  const present = names.filter((name) => keys.has(categoryKey(name))).length;
+  if (present === 0) return "none";
+  if (present === names.length) return "complete";
+  return "partial";
+}
+
 export function settleTipOut(line: TipOutInput, sales: { category: string; salesCents: number }[]): TipOutInput {
   if (line.kind === "flat") {
     return { ...line, basisCents: 0, amountCents: Math.max(0, Math.round(line.amountCents)) };
   }
+  const reported = Math.max(0, Math.round(line.amountCents));
+  const coverage = categoryCoverage(line.categories, sales);
   const fromCategories = matchedBasis(line.categories, sales);
-  const basisCents = fromCategories ?? Math.max(0, Math.round(line.basisCents));
+  if (coverage === "complete" && fromCategories != null) {
+    const computed = amountFromBasis(fromCategories, line.percentBps);
+    if (reported > 0 && reported !== computed) {
+      return { ...line, basisCents: fromCategories, amountCents: reported };
+    }
+    return { ...line, basisCents: fromCategories, amountCents: computed };
+  }
+  if (coverage === "partial" && reported > 0) {
+    return { ...line, basisCents: Math.max(0, Math.round(line.basisCents)), amountCents: reported };
+  }
+  const basisCents = Math.max(0, Math.round(line.basisCents));
   return { ...line, basisCents, amountCents: amountFromBasis(basisCents, line.percentBps) };
 }
 

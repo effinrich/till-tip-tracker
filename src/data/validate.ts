@@ -1,4 +1,6 @@
-import type { NewShift, NewTipEntry, Preferences } from "@/data/types";
+import type { CategorySale, NewShift, NewTipEntry, Preferences, TipOutLine, TipOutRule } from "@/data/types";
+
+const MONEY_MAX = 100_000_000;
 
 export function assertShift(input: NewShift): void {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
@@ -33,6 +35,29 @@ export function assertPreferences(input: Preferences): void {
   if (!Number.isInteger(input.weekStartsOn) || input.weekStartsOn < 0 || input.weekStartsOn > 6) {
     throw new Error("Choose a day for the start of the week.");
   }
+}
+
+export function assertShiftChildren(sales: CategorySale[], tipOuts: TipOutLine[]): void {
+  for (const sale of sales) {
+    if (sale.category.trim().length > 80) throw new Error("Keep each category name under 80 characters.");
+    assertMoney(sale.salesCents, "Enter category sales as dollars and cents.");
+  }
+  for (const line of tipOuts) {
+    if (JSON.stringify(line.categories).length > 500) throw new Error("That tip-out's category list is too long.");
+    assertMoney(line.basisCents, "Enter the tip-out sales as dollars and cents.");
+    assertMoney(line.amountCents, "Enter the tip-out as dollars and cents.");
+  }
+}
+
+export function assertTipOutRules(rules: TipOutRule[]): void {
+  for (const rule of rules) {
+    if (JSON.stringify(rule.categories).length > 500) throw new Error("That rule's category list is too long.");
+    assertMoney(rule.flatCents, "Enter the flat tip-out as dollars and cents.");
+  }
+}
+
+function assertMoney(cents: number, message: string): void {
+  if (!Number.isInteger(cents) || cents < 0 || cents > MONEY_MAX) throw new Error(message);
 }
 
 export function assertEntry(input: NewTipEntry): void {

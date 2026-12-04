@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 const sql = readFileSync(new URL("../../../supabase/migrations/20261203120000_till_book.sql", import.meta.url), "utf8");
 const tipOutSql = readFileSync(new URL("../../../supabase/migrations/20261204203000_tip_outs_pools_week.sql", import.meta.url), "utf8");
+const atomicSql = readFileSync(new URL("../../../supabase/migrations/20261204220000_atomic_shift_and_rules.sql", import.meta.url), "utf8");
 const body = sql.replace(/--.*$/gm, "");
 const tipOutBody = tipOutSql.replace(/--.*$/gm, "");
 
@@ -32,5 +33,13 @@ describe("till book migration", () => {
     expect(tipOutSql).toContain("force row level security");
     expect(tipOutSql).toContain("add column net_sales_cents");
     expect(tipOutBody).not.toContain("auth.uid()");
+  });
+
+  it("saves a shift and replaces tip-out rules inside the database", () => {
+    expect(atomicSql).toContain("create or replace function public.till_save_shift");
+    expect(atomicSql).toContain("create or replace function public.till_replace_tip_out_rules");
+    expect(atomicSql).toContain("pg_advisory_xact_lock");
+    expect(atomicSql).toContain("auth.jwt() ->> 'sub'");
+    expect(atomicSql.replace(/--.*$/gm, "")).not.toContain("auth.uid()");
   });
 });

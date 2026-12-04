@@ -2,7 +2,7 @@ import type { SQLiteDatabase } from "expo-sqlite";
 
 import { createId } from "@/data/ids";
 import type { LocalStore } from "@/data/localStore";
-import type { TillRepository } from "@/data/repository";
+import type { ShiftReviewEntry, TillRepository } from "@/data/repository";
 import { parseSyncState, type SyncStore } from "@/data/sync/state";
 import { normalizeCategorySales, normalizeRules, normalizeTipOuts, presentShift } from "@/data/tipOuts";
 import {
@@ -11,6 +11,7 @@ import {
   isRole,
   type CategorySale,
   type DayPool,
+  type NewShift,
   type Preferences,
   type Shift,
   type TipEntry,
@@ -19,7 +20,7 @@ import {
   type TipOutLine,
   type TipOutRule,
 } from "@/data/types";
-import { assertEntry, assertPool, assertPreferences, assertShift } from "@/data/validate";
+import { assertEntry, assertPool, assertPreferences, assertShift, assertShiftChildren, assertTipOutRules } from "@/data/validate";
 
 type ShiftRow = {
   id: string;
@@ -298,11 +299,22 @@ export function createSqliteRepository(db: SQLiteDatabase, userId: string): Till
         createdAt: now,
         updatedAt: now,
       });
+      assertShiftChildren(shift.categorySales ?? [], shift.tipOuts ?? []);
       await db.withTransactionAsync(async () => {
         await insertShift(db, shift, userId);
         await insertChildren(db, shift, userId);
       });
       return shift;
+    },
+    async createShiftWithEntry(input, entryInput) {
+      const shift = await buildStoredShift(input);
+      const entry = buildStoredEntry(shift.id, entryInput);
+      await db.withTransactionAsync(async () => {
+        await insertShift(db, shift, userId);
+        await insertChildren(db, shift, userId);
+        await insertEntry(db, entry, userId);
+      });
+      return { shift, entry };
     },
     async updateShift(id, input) {
       assertShift(input);
@@ -328,6 +340,7 @@ export function createSqliteRepository(db: SQLiteDatabase, userId: string): Till
         tipOuts,
         updatedAt: now,
       });
+      assertShiftChildren(shift.categorySales ?? [], shift.tipOuts ?? []);
       await db.withTransactionAsync(async () => {
         await db.runAsync(
           `UPDATE shifts
@@ -449,6 +462,7 @@ export function createSqliteRepository(db: SQLiteDatabase, userId: string): Till
     async saveTipOutRules(rules) {
       const now = new Date().toISOString();
       const stored = normalizeRules(rules, now);
+      assertTipOutRules(stored);
       const current = await this.getPreferences();
       const preferences: Preferences = { ...current, rulesConfigured: true, updatedAt: now };
       await db.withTransactionAsync(async () => {
@@ -599,6 +613,48 @@ async function loadChildren(db: SQLiteDatabase, userId: string, shiftId?: string
     tipOuts.set(row.shift_id, list);
   }
   return { categories, tipOuts };
+}
+
+function buildStoredShift(input: NewShift): Shift {
+  assertShift(input);
+  const now = new Date().toISOString();
+  const categorySales = normalizeCategorySales(input.categorySales);
+  const shift = presentShift({
+    id: createId(),
+    date: input.date,
+    startMinutes: input.startMinutes,
+    endMinutes: input.endMinutes,
+    role: input.role,
+    venue: input.venue.trim(),
+    notes: input.notes.trim(),
+    netSalesCents: input.netSalesCents ?? null,
+    grossSalesCents: input.grossSalesCents ?? null,
+    categorySales,
+    tipOuts: normalizeTipOuts(input.tipOuts ?? [], categorySales),
+    createdAt: now,
+    updatedAt: now,
+  });
+  assertShiftChildren(shift.categorySales ?? [], shift.tipOuts ?? []);
+  return shift;
+}
+
+function buildStoredEntry(shiftId: string, input: ShiftReviewEntry): TipEntry {
+  const now = new Date().toISOString();
+  const entry: TipEntry = {
+    id: createId(),
+    shiftId,
+    occurredAt: input.occurredAt,
+    salesCents: input.salesCents,
+    cashTipCents: input.cashTipCents,
+    cardTipCents: input.cardTipCents,
+    notes: input.notes.trim(),
+    ocrText: input.ocrText,
+    receiptBase64: input.receiptBase64,
+    createdAt: now,
+    updatedAt: now,
+  };
+  assertEntry(entry);
+  return entry;
 }
 
 async function insertShift(db: SQLiteDatabase, shift: Shift, userId: string): Promise<void> {

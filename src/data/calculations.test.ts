@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { activeShift, percentDelta, shiftHours, summarize, summarizeRange, summarizeShift } from "@/data/calculations";
 import { dayRange, startOfWeek } from "@/data/dates";
 import { settleTipOut } from "@/data/tipOuts";
+import { tipAmountsFromReview } from "@/ocr/parseShiftReview";
 import type { Shift, TipEntryListItem } from "@/data/types";
 
 function entry(partial: Partial<TipEntryListItem> & Pick<TipEntryListItem, "occurredAt" | "salesCents" | "cashTipCents" | "cardTipCents">): TipEntryListItem {
@@ -207,6 +208,52 @@ describe("summaries", () => {
     expect(pooled.tipOutCents).toBe(2429);
     expect(pooled.takeHome).toBe("share");
     expect(pooled.salesCents).toBe(114100);
+  });
+
+  it("keeps a receipt tip-out when category sales are incomplete and ignores shifts outside a custom range", () => {
+    const kept = settleTipOut(
+      {
+        role: "host",
+        label: "Host",
+        kind: "percent",
+        percentBps: 200,
+        categories: ["Appetizers", "Entree", "Salads", "Sandwiches"],
+        basisCents: 73600,
+        amountCents: 1472,
+        sortOrder: 0,
+      },
+      [{ category: "Entree", salesCents: 41000 }],
+    );
+    expect(kept.amountCents).toBe(1472);
+
+    const morning = shift({
+      id: "am",
+      date: "2026-12-03",
+      startMinutes: 9 * 60,
+      endMinutes: 11 * 60,
+      tipOuts: [{ id: "am-out", role: "host", label: "Host", kind: "flat", percentBps: 0, categories: [], basisCents: 0, amountCents: 500, sortOrder: 0 }],
+    });
+    const evening = shift({
+      id: "pm",
+      date: "2026-12-03",
+      startMinutes: 16 * 60,
+      endMinutes: 22 * 60,
+      tipOuts: [{ id: "pm-out", role: "bartender", label: "Bar", kind: "flat", percentBps: 0, categories: [], basisCents: 0, amountCents: 700, sortOrder: 0 }],
+    });
+    const now = new Date(2026, 11, 3, 21, 0);
+    const summary = summarizeRange(
+      [
+        entry({ shiftId: "am", occurredAt: new Date(2026, 11, 3, 10, 0).toISOString(), salesCents: 1000, cashTipCents: 0, cardTipCents: 1000 }),
+        entry({ shiftId: "pm", occurredAt: new Date(2026, 11, 3, 18, 0).toISOString(), salesCents: 2000, cashTipCents: 0, cardTipCents: 2000 }),
+      ],
+      [morning, evening],
+      { start: new Date(2026, 11, 3, 15, 0), end: new Date(2026, 11, 3, 20, 0) },
+      now,
+    );
+    expect(summary.grossTipCents).toBe(2000);
+    expect(summary.tipOutCents).toBe(700);
+    expect(summary.tipCents).toBe(1300);
+    expect(tipAmountsFromReview({ date: null, startMinutes: null, endMinutes: null, employeeName: null, venue: null, cashTipCents: 1000, cardTipCents: null, totalTipCents: 5000, netSalesCents: null, grossSalesCents: null, cashCollectedCents: null, owedCents: null, categories: [], tipOuts: [], tipOutTotalCents: null }).cardTipCents).toBe(4000);
   });
 
   it("hides a comparison when the previous period was empty", () => {

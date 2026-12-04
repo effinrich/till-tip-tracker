@@ -40,6 +40,13 @@ const TIP_OUT = /(?:^|[\s;'"])((?:host|barback|bartender|bartenders|bar|busser|b
 const CATEGORY = /^([A-Za-z][A-Za-z0-9/&.'’ -]*?)\s*\((\d+)\)\s+\$?\s*(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})\s*$/;
 const SKIP_CATEGORY = /^(amount|tips?|total|gratuity|tax|quantity|net sales|gross sales)$/i;
 
+export function tipAmountsFromReview(parsed: ParsedShiftReview): { cashTipCents: number; cardTipCents: number } {
+  const cashTipCents = parsed.cashTipCents ?? 0;
+  if (parsed.cardTipCents != null) return { cashTipCents, cardTipCents: parsed.cardTipCents };
+  if (parsed.totalTipCents != null) return { cashTipCents, cardTipCents: Math.max(0, parsed.totalTipCents - cashTipCents) };
+  return { cashTipCents, cardTipCents: 0 };
+}
+
 export function looksLikeShiftReview(raw: string): boolean {
   const text = raw.toLowerCase();
   if (text.includes("shift review")) return true;

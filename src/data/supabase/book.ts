@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { decodeBase64, encodeBase64 } from "@/data/base64";
 import type { CloudBook } from "@/data/sync/cloud";
-import type { CategorySale, DayPool, Preferences, TipEntry, TipOutLine, TipOutRule } from "@/data/types";
+import type { DayPool, Preferences, TipEntry, TipOutRule } from "@/data/types";
 import {
   categoryFromRow,
   categoryToRow,
@@ -40,6 +40,7 @@ export type QueryResult<T> = { data: T; error: QueryError };
  * tests pass a fake with the same chain.
  */
 export type TillSupabase = {
+  rpc(fn: string, args: Record<string, unknown>): Promise<QueryResult<unknown>>;
   from(table: string): TillQuery;
   storage: {
     from(bucket: string): {
@@ -113,8 +114,15 @@ export function createSupabaseBook(client: TillSupabase, userId: string, pageSiz
       };
     },
     async upsertShift(shift) {
-      unwrap(await client.from("shifts").upsert(asRow(shiftToRow(shift, userId)), { onConflict: "id" }), "Could not save that shift.");
-      await replaceShiftChildren(client, shift, userId);
+      const stamp = shift.updatedAt;
+      unwrap(
+        await client.rpc("till_save_shift", {
+          shift: shiftToRow(shift, userId),
+          category_sales: (shift.categorySales ?? []).map((sale) => categoryToRow(sale, shift.id, userId, stamp)),
+          tip_outs: (shift.tipOuts ?? []).map((line) => tipOutToRow(line, shift.id, userId, stamp)),
+        }),
+        "Could not save that shift.",
+      );
     },
     async deleteShift(id) {
       const now = new Date().toISOString();
@@ -280,32 +288,13 @@ async function deleteShiftChildren(client: TillSupabase, shiftId: string): Promi
   unwrap(await client.from("shift_category_sales").delete().eq("shift_id", shiftId), "Could not clear category sales.");
 }
 
-async function replaceShiftChildren(client: TillSupabase, shift: { id: string; updatedAt: string; categorySales?: CategorySale[]; tipOuts?: TipOutLine[] }, userId: string): Promise<void> {
-  await deleteShiftChildren(client, shift.id);
-  const stamp = shift.updatedAt;
-  for (const sale of shift.categorySales ?? []) {
-    unwrap(
-      await client.from("shift_category_sales").upsert(asRow(categoryToRow(sale, shift.id, userId, stamp)), { onConflict: "id" }),
-      "Could not save category sales.",
-    );
-  }
-  for (const line of shift.tipOuts ?? []) {
-    unwrap(
-      await client.from("shift_tip_outs").upsert(asRow(tipOutToRow(line, shift.id, userId, stamp)), { onConflict: "id" }),
-      "Could not save tip-outs.",
-    );
-  }
-}
-
 async function replaceRules(client: TillSupabase, userId: string, rules: TipOutRule[]): Promise<void> {
-  const current = await selectAll<{ id: string }>(client, "tip_out_rules", "id", "id", DEFAULT_PAGE, "Could not load tip-out rules.");
-  const next = new Set(rules.map((rule) => rule.id));
-  for (const rule of current) {
-    if (!next.has(rule.id)) unwrap(await client.from("tip_out_rules").delete().eq("id", rule.id), "Could not remove a tip-out rule.");
-  }
-  for (const rule of rules) {
-    unwrap(await client.from("tip_out_rules").upsert(asRow(ruleToRow(rule, userId)), { onConflict: "id" }), "Could not save tip-out rules.");
-  }
+  unwrap(
+    await client.rpc("till_replace_tip_out_rules", {
+      rules: rules.map((rule) => ruleToRow(rule, userId)),
+    }),
+    "Could not save tip-out rules.",
+  );
 }
 
 async function replacePools(client: TillSupabase, userId: string, pools: DayPool[]): Promise<void> {

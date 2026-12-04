@@ -33,6 +33,7 @@ export default function NewShiftScreen() {
   const [saving, setSaving] = useState(false);
 
   async function save() {
+    if (!tipOuts) return;
     setSaving(true);
     setError(null);
     try {
@@ -68,7 +69,7 @@ export default function NewShiftScreen() {
       </View>
       {error ? <Text className="mt-4 font-outfit text-sm text-danger">{error}</Text> : null}
       <View className="mt-6">
-        <Button label={saving ? "Saving…" : "Save shift"} disabled={saving} onPress={() => void save()} />
+        <Button label={tipOuts == null ? "Loading tip-out…" : saving ? "Saving…" : "Save shift"} disabled={saving || tipOuts == null} onPress={() => void save()} />
       </View>
     </Screen>
   );

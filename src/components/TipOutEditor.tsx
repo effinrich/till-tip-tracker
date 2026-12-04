@@ -5,7 +5,7 @@ import { MoneyField } from "@/components/Money";
 import { ChoiceChips } from "@/components/Pickers";
 import { Field, cx } from "@/components/ui";
 import { formatMoney } from "@/data/money";
-import { formatPercentBps, matchedBasis, parsePercentBps, settleTipOut, splitCategories } from "@/data/tipOuts";
+import { amountFromBasis, categoryCoverage, formatPercentBps, matchedBasis, parsePercentBps, settleTipOut, splitCategories } from "@/data/tipOuts";
 import { ROLES, type CategorySaleInput, type TipOutInput, type TipOutRuleInput } from "@/data/types";
 
 export function CategoryEditor({
@@ -19,7 +19,7 @@ export function CategoryEditor({
     <View className="gap-3">
       <Text className="font-outfit-medium text-xs uppercase tracking-widest text-mute">Sales by category</Text>
       {sales.map((sale, index) => (
-        <View key={`${sale.category}-${index}`} className="gap-2 rounded-2xl border border-line bg-card p-3">
+        <View key={sale.id ?? `category-${index}`} className="gap-2 rounded-2xl border border-line bg-card p-3">
           <Field label="Category" value={sale.category} onChangeText={(category) => updateSale(sales, index, { category }, onChange)} placeholder="Appetizers" />
           <MoneyField label="Net sales" cents={sale.salesCents} onChangeCents={(salesCents) => updateSale(sales, index, { salesCents }, onChange)} />
           <Pressable onPress={() => onChange(sales.filter((_, item) => item !== index))} className="self-start py-1">
@@ -51,7 +51,10 @@ export function TipOutLinesEditor({
     <View className="gap-3">
       <Text className="font-outfit-medium text-xs uppercase tracking-widest text-mute">Tip-out</Text>
       {settled.map((line, index) => {
-        const fromCategories = line.kind === "percent" && matchedBasis(line.categories, sales) != null;
+        const raw = lines[index];
+        const coverage = raw ? categoryCoverage(raw.categories, sales) : "none";
+        const categoryBasis = raw ? matchedBasis(raw.categories, sales) : null;
+        const calculated = raw && coverage === "complete" && categoryBasis != null ? amountFromBasis(categoryBasis, raw.percentBps) : null;
         return (
           <View key={line.id ?? `line-${index}`} className="gap-3 rounded-2xl border border-line bg-card p-3">
             <View className="flex-row items-start justify-between gap-3">
@@ -71,11 +74,19 @@ export function TipOutLinesEditor({
               <>
                 <PercentField value={line.percentBps} onChange={(percentBps) => patchLine(lines, index, { percentBps }, onChange)} />
                 <CategoryField categories={line.categories} onChange={(categories) => patchLine(lines, index, { categories }, onChange)} />
-                {fromCategories ? (
+                {coverage === "complete" ? (
                   <Text className="font-outfit text-sm text-mute">Sales {formatMoney(line.basisCents)} from those categories.</Text>
                 ) : (
                   <MoneyField label="Sales" cents={line.basisCents} onChangeCents={(basisCents) => patchLine(lines, index, { basisCents }, onChange)} />
                 )}
+                {calculated != null && line.amountCents !== calculated ? (
+                  <Pressable onPress={() => patchLine(lines, index, { amountCents: calculated, basisCents: categoryBasis ?? 0 }, onChange)} className="self-start py-1">
+                    <Text className="font-outfit-medium text-sm text-copper-dark">Use {formatMoney(calculated)} from category sales</Text>
+                  </Pressable>
+                ) : null}
+                {coverage === "partial" && line.amountCents > 0 ? (
+                  <Text className="font-outfit text-sm text-mute">Keeping the receipt amount until every category is filled in.</Text>
+                ) : null}
               </>
             ) : (
               <MoneyField label="Amount" cents={line.amountCents} onChangeCents={(amountCents) => patchLine(lines, index, { amountCents }, onChange)} />

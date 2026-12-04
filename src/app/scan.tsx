@@ -15,7 +15,7 @@ import { useShifts } from "@/data/useTill";
 import { nudge } from "@/feedback";
 import { engineLabel } from "@/ocr/config";
 import { describeParse, parseReceiptText } from "@/ocr/parseReceipt";
-import { parseShiftReview, type ParsedShiftReview } from "@/ocr/parseShiftReview";
+import { parseShiftReview, tipAmountsFromReview, type ParsedShiftReview } from "@/ocr/parseShiftReview";
 import { pickReceipt } from "@/ocr/pickImage";
 import { prepareReceipt } from "@/ocr/prepareImage";
 import { recognizeImage } from "@/ocr/recognize";
@@ -103,37 +103,38 @@ export default function ScanScreen() {
   }, [read, sample]);
 
   async function saveShift() {
-    if (!review) return;
+    const draft = review;
+    if (!draft) return;
     setSaving(true);
     setError(null);
     try {
-      const saved = await run(async (repo) => {
-        const shift = await repo.createShift({
-          date: review.date,
-          startMinutes: review.startMinutes,
-          endMinutes: review.endMinutes,
-          role: "server",
-          venue: review.venue,
-          notes: "Shift review",
-          netSalesCents: review.netSalesCents && review.netSalesCents > 0 ? review.netSalesCents : null,
-          grossSalesCents: review.grossSalesCents && review.grossSalesCents > 0 ? review.grossSalesCents : null,
-          categorySales: review.categories.filter((sale) => sale.category.trim()),
-          tipOuts: review.tipOuts,
-        });
-        await repo.createEntry({
-          shiftId: shift.id,
-          occurredAt: toIso(review.date, review.endMinutes ?? review.startMinutes),
-          salesCents: review.netSalesCents ?? 0,
-          cashTipCents: review.cashTipCents,
-          cardTipCents: review.cardTipCents,
-          notes: "Shift review",
-          ocrText: review.ocrText,
-          receiptBase64: review.receiptBase64,
-        });
-        return shift;
-      });
+      const saved = await run((repo) =>
+        repo.createShiftWithEntry(
+          {
+            date: draft.date,
+            startMinutes: draft.startMinutes,
+            endMinutes: draft.endMinutes,
+            role: "server",
+            venue: draft.venue,
+            notes: "Shift review",
+            netSalesCents: draft.netSalesCents && draft.netSalesCents > 0 ? draft.netSalesCents : null,
+            grossSalesCents: draft.grossSalesCents && draft.grossSalesCents > 0 ? draft.grossSalesCents : null,
+            categorySales: draft.categories.filter((sale) => sale.category.trim()),
+            tipOuts: draft.tipOuts,
+          },
+          {
+            occurredAt: toIso(draft.date, draft.startMinutes),
+            salesCents: draft.netSalesCents ?? 0,
+            cashTipCents: draft.cashTipCents,
+            cardTipCents: draft.cardTipCents,
+            notes: "Shift review",
+            ocrText: draft.ocrText,
+            receiptBase64: draft.receiptBase64,
+          },
+        ),
+      );
       await nudge();
-      router.replace(`/shift/${saved.id}`);
+      router.replace(`/shift/${saved.shift.id}`);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : "Could not save the shift review.");
       setSaving(false);
@@ -242,13 +243,14 @@ export default function ScanScreen() {
 
 function reviewDraft(parsed: ParsedShiftReview, base64: string, text: string): ShiftReviewDraft {
   const now = new Date();
+  const tips = tipAmountsFromReview(parsed);
   return {
     date: parsed.date ?? localDateString(now),
     startMinutes: parsed.startMinutes ?? now.getHours() * 60 + now.getMinutes(),
     endMinutes: parsed.endMinutes,
     venue: parsed.venue ?? "",
-    cashTipCents: parsed.cashTipCents ?? 0,
-    cardTipCents: parsed.cardTipCents ?? parsed.totalTipCents ?? 0,
+    cashTipCents: tips.cashTipCents,
+    cardTipCents: tips.cardTipCents,
     netSalesCents: parsed.netSalesCents,
     grossSalesCents: parsed.grossSalesCents,
     categories: parsed.categories.map((sale) => ({

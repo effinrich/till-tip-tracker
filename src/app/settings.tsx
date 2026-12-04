@@ -21,6 +21,7 @@ export default function SettingsScreen() {
   const [confirm, setConfirm] = useState<"demo" | "clear" | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [ruleEdits, setRuleEdits] = useState<TipOutRuleInput[] | null>(null);
   const [weekChoice, setWeekChoice] = useState<"sunday" | "monday" | null>(null);
   const rules =
@@ -41,7 +42,10 @@ export default function SettingsScreen() {
     setBusy(true);
     try {
       await run((repo) => repo.saveTipOutRules(rules));
+      setError(null);
       setNote("Tip-out rules saved. New shifts will use them.");
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Could not save those rules.");
     } finally {
       setBusy(false);
     }
@@ -144,6 +148,7 @@ export default function SettingsScreen() {
           {rules ? (
             <View className="mt-4 gap-4">
               <RuleEditor rules={rules} onChange={setRuleEdits} />
+              {error ? <Text className="font-outfit text-sm text-danger">{error}</Text> : null}
               <Button label={busy ? "Saving…" : "Save rules"} disabled={busy} onPress={() => void saveRules()} />
             </View>
           ) : null}

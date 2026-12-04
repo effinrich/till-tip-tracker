@@ -1,10 +1,10 @@
 import type { LocalStore } from "@/data/localStore";
 import { createId } from "@/data/ids";
-import type { TillRepository } from "@/data/repository";
+import type { ShiftReviewEntry, TillRepository } from "@/data/repository";
 import { createMemorySyncStore } from "@/data/sync/state";
 import { normalizeCategorySales, normalizeRules, normalizeTipOuts, presentShift } from "@/data/tipOuts";
 import { dayPoolId, defaultPreferences, isRole, type DayPool, type NewTipEntry, type Preferences, type Shift, type TipEntry, type TipEntryListItem, type TipOutRule, type TillSnapshot } from "@/data/types";
-import { assertEntry, assertPool, assertPreferences, assertShift } from "@/data/validate";
+import { assertEntry, assertPool, assertPreferences, assertShift, assertShiftChildren, assertTipOutRules } from "@/data/validate";
 
 const STORAGE_KEY = "till.v1";
 
@@ -138,9 +138,36 @@ function createScopedRepository(read: () => Memory, write: (memory: Memory) => v
         updatedAt: now,
         userId,
       };
+      assertShiftChildren(shift.categorySales ?? [], shift.tipOuts ?? []);
       const memory = read();
       write({ ...memory, shifts: [...memory.shifts, shift] });
       return stripShift(shift);
+    },
+    async createShiftWithEntry(input, entryInput) {
+      assertShift(input);
+      const now = new Date().toISOString();
+      const categorySales = normalizeCategorySales(input.categorySales);
+      const shift: StoredShift = {
+        id: createId(),
+        date: input.date,
+        startMinutes: input.startMinutes,
+        endMinutes: input.endMinutes,
+        role: input.role,
+        venue: input.venue.trim(),
+        notes: input.notes.trim(),
+        netSalesCents: input.netSalesCents ?? null,
+        grossSalesCents: input.grossSalesCents ?? null,
+        categorySales,
+        tipOuts: normalizeTipOuts(input.tipOuts ?? [], categorySales),
+        createdAt: now,
+        updatedAt: now,
+        userId,
+      };
+      assertShiftChildren(shift.categorySales ?? [], shift.tipOuts ?? []);
+      const entry = storedEntry(shift.id, entryInput, now, userId);
+      const memory = read();
+      write({ ...memory, shifts: [...memory.shifts, shift], entries: [...memory.entries, entry] });
+      return { shift: stripShift(shift), entry: stripEntry(entry) };
     },
     async updateShift(id, input) {
       assertShift(input);
@@ -169,6 +196,7 @@ function createScopedRepository(read: () => Memory, write: (memory: Memory) => v
         updatedAt: new Date().toISOString(),
         userId,
       };
+      assertShiftChildren(next.categorySales ?? [], next.tipOuts ?? []);
       const shifts = memory.shifts.slice();
       shifts[index] = next;
       write({ ...memory, shifts });
@@ -245,6 +273,7 @@ function createScopedRepository(read: () => Memory, write: (memory: Memory) => v
     async saveTipOutRules(rules) {
       const now = new Date().toISOString();
       const stored = normalizeRules(rules, now).map((rule) => ({ ...rule, userId }));
+      assertTipOutRules(stored);
       const memory = read();
       const current = memory.preferences.find((item) => item.userId === userId);
       const preferences: StoredPreferences = {
@@ -345,6 +374,25 @@ function createScopedRepository(read: () => Memory, write: (memory: Memory) => v
     write({ ...memory, entries });
     return stripEntry(next);
   }
+}
+
+function storedEntry(shiftId: string, input: ShiftReviewEntry, now: string, userId: string): StoredEntry {
+  const entry: StoredEntry = {
+    id: createId(),
+    shiftId,
+    occurredAt: input.occurredAt,
+    salesCents: input.salesCents,
+    cashTipCents: input.cashTipCents,
+    cardTipCents: input.cardTipCents,
+    notes: input.notes.trim(),
+    ocrText: input.ocrText,
+    receiptBase64: input.receiptBase64,
+    createdAt: now,
+    updatedAt: now,
+    userId,
+  };
+  assertEntry(entry);
+  return entry;
 }
 
 function readShift(value: unknown): StoredShift | null {
