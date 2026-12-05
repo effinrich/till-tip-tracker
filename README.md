@@ -247,8 +247,8 @@ Amounts are integer cents. A shift’s end time can pass midnight: it is stored 
 
 - **Today** is the tip-out. It opens on today’s tips, sales, and tip percent. One tap switches to the current shift or a custom time range, and Copy close-out puts the numbers on the clipboard.
 - **Shifts** creates a shift (date, start, end, role, venue) and shows that shift’s tips, sales, tip percent, and hourly rate.
-- **Summary** shows day, week, and month totals, a tip chart, and hourly rate when shift times exist. Weeks start on Monday.
-- **Scan** opens the camera, reads the receipt, and prefills a check for you to confirm.
+- **Summary** shows day, week, and month totals, a tip chart, and hourly rate when shift times exist. Weeks start on Sunday unless Settings says Monday. Totals use net tips, after tip-out, and a pooled day's share when that day is marked pooled.
+- **Scan** opens the camera, reads a guest check or a Toast shift review, and prefills a check or a shift for you to confirm.
 - **Log a tip** is the same form, with camera or library attached when you want a photo.
 
 ## Limitations
@@ -257,6 +257,6 @@ Amounts are integer cents. A shift’s end time can pass midnight: it is stored 
 - Google and Apple have to be enabled on the Clerk instance, and the redirect URLs have to be allowlisted, or those buttons return an error from Clerk.
 - The first OCR on web or in Expo Go needs a network connection to fetch the English model.
 - Receipt reading is English, and it expects a printed guest check rather than handwriting.
-- Tip percent is total tips divided by total sales for the period, not an average of each check’s percent.
+- Tip percent is gross tips divided by sales for the period, not an average of each check’s percent. The headline total is net tips after tip-out, or the pooled share on a pooled day.
 - Hourly rate uses the hours of shifts that overlap the period. A check with no shift still counts toward tips and sales, and it does not add hours.
 - An open shift counts hours up to the current time. “On the clock” for a day also includes any earlier shift that runs past midnight into that day, so it can be longer than the shift you are still on.

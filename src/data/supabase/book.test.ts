@@ -73,12 +73,57 @@ function fakeClient() {
     shifts: new Map(),
     tip_entries: new Map(),
     receipts: new Map(),
+    shift_category_sales: new Map(),
+    shift_tip_outs: new Map(),
+    tip_out_rules: new Map(),
+    day_pools: new Map(),
+    preferences: new Map(),
   };
-  const keys: Record<string, string> = { shifts: "id", tip_entries: "id", receipts: "entry_id" };
+  const keys: Record<string, string> = {
+    shifts: "id",
+    tip_entries: "id",
+    receipts: "entry_id",
+    shift_category_sales: "id",
+    shift_tip_outs: "id",
+    tip_out_rules: "id",
+    day_pools: "id",
+    preferences: "user_id",
+  };
   const files = new Map<string, Uint8Array>();
   const removals: string[][] = [];
   let downloads = 0;
   const client: TillSupabase = {
+    async rpc(fn, args) {
+      if (fn === "till_save_shift") {
+        const shift = args.shift as Row;
+        const id = String(shift.id);
+        tables.shifts.set(id, { ...tables.shifts.get(id), ...shift });
+        for (const [key, row] of tables.shift_category_sales) {
+          if (row.shift_id === id) tables.shift_category_sales.delete(key);
+        }
+        for (const [key, row] of tables.shift_tip_outs) {
+          if (row.shift_id === id) tables.shift_tip_outs.delete(key);
+        }
+        for (const sale of (args.category_sales as Row[] | undefined) ?? []) {
+          tables.shift_category_sales.set(String(sale.id), { ...sale });
+        }
+        for (const line of (args.tip_outs as Row[] | undefined) ?? []) {
+          tables.shift_tip_outs.set(String(line.id), { ...line });
+        }
+        return { data: null, error: null };
+      }
+      if (fn === "till_replace_tip_out_rules") {
+        const next = (args.rules as Row[] | undefined) ?? [];
+        const userId = String(next[0]?.user_id ?? "");
+        for (const [key, row] of tables.tip_out_rules) {
+          if (!userId || row.user_id === userId) tables.tip_out_rules.delete(key);
+        }
+        if (!userId) tables.tip_out_rules.clear();
+        for (const rule of next) tables.tip_out_rules.set(String(rule.id), { ...rule });
+        return { data: null, error: null };
+      }
+      return { data: null, error: { message: `Unknown function ${fn}` } };
+    },
     from(table: string) {
       const rows = tables[table];
       const key = keys[table];
@@ -177,7 +222,7 @@ describe("supabase book", () => {
 
     await book.upsertEntry(check(encodeBase64(new Uint8Array([9]))));
     await book.clearAll();
-    expect(await book.fetchAll()).toEqual({ shifts: [], entries: [] });
+    expect(await book.fetchAll()).toEqual({ shifts: [], entries: [], tipOutRules: [], dayPools: [], preferences: null });
     expect(files.size).toBe(0);
   });
 

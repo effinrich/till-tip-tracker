@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { useDatabase } from "@/data/DatabaseProvider";
-import type { Shift, TipEntry, TipEntryListItem } from "@/data/types";
+import type { DayPool, Preferences, Shift, TipEntry, TipEntryListItem, TipOutRule } from "@/data/types";
 
 export function useShifts(): Shift[] | null {
   const { repo, revision } = useDatabase();
@@ -48,6 +48,51 @@ export function useShift(id: string | undefined): Shift | null | undefined {
   }, [repo, revision, id]);
   if (!id) return null;
   return shift;
+}
+
+export function useTipOutRules(): TipOutRule[] | null {
+  const { repo, revision } = useDatabase();
+  const [rules, setRules] = useState<TipOutRule[] | null>(null);
+  useEffect(() => {
+    let active = true;
+    repo.listTipOutRules().then((rows) => {
+      if (active) setRules(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, [repo, revision]);
+  return rules;
+}
+
+export function useDayPools(): DayPool[] | null {
+  const { repo, revision } = useDatabase();
+  const [pools, setPools] = useState<DayPool[] | null>(null);
+  useEffect(() => {
+    let active = true;
+    repo.listDayPools().then((rows) => {
+      if (active) setPools(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, [repo, revision]);
+  return pools;
+}
+
+export function usePreferences(): Preferences | null {
+  const { repo, revision } = useDatabase();
+  const [preferences, setPreferences] = useState<Preferences | null>(null);
+  useEffect(() => {
+    let active = true;
+    repo.getPreferences().then((row) => {
+      if (active) setPreferences(row);
+    });
+    return () => {
+      active = false;
+    };
+  }, [repo, revision]);
+  return preferences;
 }
 
 export function useEntry(id: string | undefined): TipEntry | null | undefined {

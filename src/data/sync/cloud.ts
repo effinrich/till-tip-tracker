@@ -1,4 +1,4 @@
-import type { Shift, TillSnapshot, TipEntry } from "@/data/types";
+import type { DayPool, Preferences, Shift, TillSnapshot, TipEntry, TipOutRule } from "@/data/types";
 
 /** Remote book. Implementations talk to Supabase; tests use an in-memory fake. */
 export type CloudBook = {
@@ -9,4 +9,7 @@ export type CloudBook = {
   deleteEntry(id: string): Promise<void>;
   replaceAll(snapshot: TillSnapshot): Promise<void>;
   clearAll(): Promise<void>;
+  replaceRules(rules: TipOutRule[]): Promise<void>;
+  upsertDayPool(pool: DayPool): Promise<void>;
+  upsertPreferences(preferences: Preferences): Promise<void>;
 };
