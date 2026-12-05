@@ -2,21 +2,42 @@ import { router, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Image, Platform, Text, View } from "react-native";
 
+import { CategoryEditor, TipOutLinesEditor } from "@/components/TipOutEditor";
+import { DateStepper, TimeStepper } from "@/components/Pickers";
+import { MoneyField } from "@/components/Money";
+import { TipForm } from "@/components/TipForm";
+import { applyParse, blankTip, valuesToEntry, type TipFormValues } from "@/components/tipValues";
+import { Button, Field, Header, IconButton, Screen } from "@/components/ui";
 import { activeShift } from "@/data/calculations";
+import { localDateString, toIso } from "@/data/dates";
 import { useDatabase } from "@/data/DatabaseProvider";
 import { useShifts } from "@/data/useTill";
 import { nudge } from "@/feedback";
 import { engineLabel } from "@/ocr/config";
 import { describeParse, parseReceiptText } from "@/ocr/parseReceipt";
+import { parseShiftReview, tipAmountsFromReview, type ParsedShiftReview } from "@/ocr/parseShiftReview";
 import { pickReceipt } from "@/ocr/pickImage";
 import { prepareReceipt } from "@/ocr/prepareImage";
 import { recognizeImage } from "@/ocr/recognize";
 import { sampleReceiptUri } from "@/ocr/sample";
-import { applyParse, blankTip, valuesToEntry, type TipFormValues } from "@/components/tipValues";
-import { TipForm } from "@/components/TipForm";
-import { Button, Header, IconButton, Screen } from "@/components/ui";
+import type { CategorySaleInput, TipOutInput } from "@/data/types";
 
-type Phase = "choose" | "reading" | "review";
+type Phase = "choose" | "reading" | "review" | "shift";
+
+type ShiftReviewDraft = {
+  date: string;
+  startMinutes: number;
+  endMinutes: number | null;
+  venue: string;
+  cashTipCents: number;
+  cardTipCents: number;
+  netSalesCents: number | null;
+  grossSalesCents: number | null;
+  categories: CategorySaleInput[];
+  tipOuts: TipOutInput[];
+  receiptBase64: string;
+  ocrText: string;
+};
 
 export default function ScanScreen() {
   const params = useLocalSearchParams<{ sample?: string }>();
@@ -26,6 +47,7 @@ export default function ScanScreen() {
   const [phase, setPhase] = useState<Phase>(sample || Platform.OS !== "web" ? "reading" : "choose");
   const [preview, setPreview] = useState<string | null>(null);
   const [values, setValues] = useState<TipFormValues>(() => blankTip());
+  const [review, setReview] = useState<ShiftReviewDraft | null>(null);
   const [shiftChosen, setShiftChosen] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +70,13 @@ export default function ScanScreen() {
       setPreview(`data:image/jpeg;base64,${image.base64}`);
       try {
         const recognition = await recognizeImage(image);
+        const shiftReview = parseShiftReview(recognition.text);
+        if (shiftReview) {
+          setReview(reviewDraft(shiftReview, image.base64, recognition.text));
+          setMessage(`Read a Toast shift review with ${engineLabel(recognition.engine, Platform.OS)}. Confirm the tips, sales, and tip-out before saving.`);
+          setPhase("shift");
+          return;
+        }
         const parsed = parseReceiptText(recognition.text);
         setValues((current) => applyParse(current, parsed, image.base64, recognition.text));
         setMessage(`${describeParse(parsed)} Read with ${engineLabel(recognition.engine, Platform.OS)}.`);
@@ -73,6 +102,45 @@ export default function ScanScreen() {
     return () => clearTimeout(timer);
   }, [read, sample]);
 
+  async function saveShift() {
+    const draft = review;
+    if (!draft) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const saved = await run((repo) =>
+        repo.createShiftWithEntry(
+          {
+            date: draft.date,
+            startMinutes: draft.startMinutes,
+            endMinutes: draft.endMinutes,
+            role: "server",
+            venue: draft.venue,
+            notes: "Shift review",
+            netSalesCents: draft.netSalesCents && draft.netSalesCents > 0 ? draft.netSalesCents : null,
+            grossSalesCents: draft.grossSalesCents && draft.grossSalesCents > 0 ? draft.grossSalesCents : null,
+            categorySales: draft.categories.filter((sale) => sale.category.trim()),
+            tipOuts: draft.tipOuts,
+          },
+          {
+            occurredAt: toIso(draft.date, draft.startMinutes),
+            salesCents: draft.netSalesCents ?? 0,
+            cashTipCents: draft.cashTipCents,
+            cardTipCents: draft.cardTipCents,
+            notes: "Shift review",
+            ocrText: draft.ocrText,
+            receiptBase64: draft.receiptBase64,
+          },
+        ),
+      );
+      await nudge();
+      router.replace(`/shift/${saved.shift.id}`);
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Could not save the shift review.");
+      setSaving(false);
+    }
+  }
+
   async function save() {
     setSaving(true);
     setError(null);
@@ -90,7 +158,7 @@ export default function ScanScreen() {
     <Screen bottomInset>
       <Header
         eyebrow="Scan"
-        title={phase === "review" ? "Confirm tip" : "Receipt"}
+        title={phase === "shift" ? "Shift review" : phase === "review" ? "Confirm tip" : "Receipt"}
         right={<IconButton label="Close" name="close" onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))} />}
       />
       {phase === "reading" ? (
@@ -111,6 +179,42 @@ export default function ScanScreen() {
           <Button label="Take photo" icon="camera-outline" onPress={() => void read("camera")} />
           <Button label="Photo library" icon="images-outline" variant="secondary" onPress={() => void read("library")} />
           <Button label="Try the sample receipt" variant="ghost" onPress={() => void read("sample")} />
+        </View>
+      ) : null}
+      {phase === "shift" && review ? (
+        <View className="gap-5">
+          {message ? <Text className="font-outfit text-sm leading-5 text-ink">{message}</Text> : null}
+          <Field label="Venue" value={review.venue} onChangeText={(venue) => setReview({ ...review, venue })} placeholder="Restaurant" />
+          <View className="flex-row gap-3">
+            <DateStepper label="Date" value={review.date} onChange={(date) => setReview({ ...review, date })} />
+            <TimeStepper label="Start" minutes={review.startMinutes} onChange={(startMinutes) => setReview({ ...review, startMinutes })} />
+          </View>
+          <TimeStepper
+            label="End"
+            minutes={review.endMinutes ?? review.startMinutes}
+            max={36 * 60}
+            onChange={(endMinutes) => setReview({ ...review, endMinutes })}
+          />
+          <View className="flex-row gap-3">
+            <MoneyField label="Cash tips" cents={review.cashTipCents} onChangeCents={(cashTipCents) => setReview({ ...review, cashTipCents })} />
+            <MoneyField label="Non-cash tips" cents={review.cardTipCents} onChangeCents={(cardTipCents) => setReview({ ...review, cardTipCents })} />
+          </View>
+          <View className="flex-row gap-3">
+            <MoneyField
+              label="Net sales"
+              cents={review.netSalesCents ?? 0}
+              onChangeCents={(cents) => setReview({ ...review, netSalesCents: cents > 0 ? cents : null })}
+            />
+            <MoneyField
+              label="Gross sales"
+              cents={review.grossSalesCents ?? 0}
+              onChangeCents={(cents) => setReview({ ...review, grossSalesCents: cents > 0 ? cents : null })}
+            />
+          </View>
+          <CategoryEditor sales={review.categories} onChange={(categories) => setReview({ ...review, categories })} />
+          <TipOutLinesEditor lines={review.tipOuts} sales={review.categories} onChange={(tipOuts) => setReview({ ...review, tipOuts })} />
+          {error ? <Text className="font-outfit text-sm text-danger">{error}</Text> : null}
+          <Button label={saving ? "Saving…" : "Save shift review"} disabled={saving} onPress={() => void saveShift()} />
         </View>
       ) : null}
       {phase === "review" ? (
@@ -135,4 +239,36 @@ export default function ScanScreen() {
       ) : null}
     </Screen>
   );
+}
+
+function reviewDraft(parsed: ParsedShiftReview, base64: string, text: string): ShiftReviewDraft {
+  const now = new Date();
+  const tips = tipAmountsFromReview(parsed);
+  return {
+    date: parsed.date ?? localDateString(now),
+    startMinutes: parsed.startMinutes ?? now.getHours() * 60 + now.getMinutes(),
+    endMinutes: parsed.endMinutes,
+    venue: parsed.venue ?? "",
+    cashTipCents: tips.cashTipCents,
+    cardTipCents: tips.cardTipCents,
+    netSalesCents: parsed.netSalesCents,
+    grossSalesCents: parsed.grossSalesCents,
+    categories: parsed.categories.map((sale) => ({
+      category: sale.category,
+      quantity: sale.quantity,
+      salesCents: sale.salesCents,
+    })),
+    tipOuts: parsed.tipOuts.map((line, index) => ({
+      role: line.role,
+      label: line.label,
+      kind: "percent" as const,
+      percentBps: line.percentBps ?? 0,
+      categories: line.categories,
+      basisCents: line.basisCents ?? 0,
+      amountCents: line.amountCents,
+      sortOrder: index,
+    })),
+    receiptBase64: base64,
+    ocrText: text,
+  };
 }

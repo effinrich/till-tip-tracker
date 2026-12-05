@@ -3,11 +3,12 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { Text, View } from "react-native";
 
+import { DayPoolCard } from "@/components/DayPoolCard";
 import { activeShift, latestShift, summarizeRange, summarizeShift } from "@/data/calculations";
 import { dayRange, formatClock, formatHours, formatLongDate, fromIso, localDateString, toIso } from "@/data/dates";
 import { useDatabase } from "@/data/DatabaseProvider";
 import { buildDemo } from "@/data/seed";
-import { useEntries, useShifts } from "@/data/useTill";
+import { useDayPools, useEntries, useShifts } from "@/data/useTill";
 import { roleLabel, type Shift } from "@/data/types";
 import { CloseoutFigures, closeoutPlainText, EntryRow } from "@/components/figures";
 import { DateStepper, TimeStepper } from "@/components/Pickers";
@@ -20,6 +21,7 @@ export default function TodayScreen() {
   const today = localDateString(now);
   const shifts = useShifts();
   const entries = useEntries();
+  const pools = useDayPools() ?? [];
   const { run } = useDatabase();
   const [mode, setMode] = useState<Mode>("today");
   const [copied, setCopied] = useState(false);
@@ -44,8 +46,8 @@ export default function TodayScreen() {
       : mode === "range"
         ? rangeEnd.getTime() < rangeStart.getTime()
           ? null
-          : summarizeRange(entries, shifts, { start: rangeStart, end: rangeEnd }, now)
-        : summarizeRange(entries, shifts, dayRange(today), now);
+          : summarizeRange(entries, shifts, { start: rangeStart, end: rangeEnd }, now, pools)
+        : summarizeRange(entries, shifts, dayRange(today), now, pools);
 
   const listed = !entries
     ? []
@@ -133,7 +135,7 @@ export default function TodayScreen() {
             {mode === "shift" && !shift ? (
               <Text className="font-outfit text-base text-mute">Start a shift to see this total.</Text>
             ) : summary ? (
-              <CloseoutFigures summary={summary} label={mode === "today" ? "Total tip out for today" : mode === "shift" ? "This shift" : "Selected range"} />
+              <CloseoutFigures summary={summary} label={mode === "today" ? "Today's tip out" : mode === "shift" ? "This shift" : "Selected range"} />
             ) : (
               <Text className="font-outfit text-base text-mute">The end of the range is before the start.</Text>
             )}
@@ -155,6 +157,13 @@ export default function TodayScreen() {
               </View>
             ) : null}
           </Card>
+          {mode === "today" ? (
+            <DayPoolCard
+              pooled={pools.some((pool) => pool.date === today && pool.pooled)}
+              shareCents={pools.find((pool) => pool.date === today)?.shareCents ?? 0}
+              onChange={(pooled, shareCents) => void run((repo) => repo.saveDayPool({ date: today, pooled, shareCents }))}
+            />
+          ) : null}
           <View className="flex-row gap-3">
             <View className="flex-1">
               <Button label="Scan" icon="camera-outline" onPress={() => router.push("/scan")} />

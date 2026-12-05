@@ -4,7 +4,7 @@ import { createMemoryBook } from "@/data/localRepository";
 import type { CloudBook } from "@/data/sync/cloud";
 import { createSyncedRepository } from "@/data/sync/syncedRepository";
 import { createMemorySyncStore } from "@/data/sync/state";
-import type { NewShift, NewTipEntry, Shift, TillSnapshot, TipEntry } from "@/data/types";
+import type { DayPool, NewShift, NewTipEntry, Preferences, Shift, TillSnapshot, TipEntry, TipOutRule } from "@/data/types";
 
 const shiftInput: NewShift = {
   date: "2026-12-03",
@@ -26,13 +26,22 @@ const entryInput: NewTipEntry = {
   receiptBase64: "aGVsbG8=",
 };
 
+function emptyCloud(initial: TillSnapshot = { shifts: [], entries: [] }): TillSnapshot {
+  return {
+    shifts: initial.shifts.map((shift) => ({ ...shift })),
+    entries: initial.entries.map((entry) => ({ ...entry })),
+    tipOutRules: [...(initial.tipOutRules ?? [])],
+    dayPools: [...(initial.dayPools ?? [])],
+    preferences: initial.preferences ?? null,
+  };
+}
+
 function memoryCloud(initial: TillSnapshot = { shifts: [], entries: [] }): CloudBook & {
   failNext(times?: number): void;
   set(snapshot: TillSnapshot): void;
   snapshot(): TillSnapshot;
 } {
-  let shifts = initial.shifts.map((shift) => ({ ...shift }));
-  let entries = initial.entries.map((entry) => ({ ...entry }));
+  let book = emptyCloud(initial);
   let failures = 0;
   const boom = () => {
     if (failures > 0) {
@@ -45,11 +54,10 @@ function memoryCloud(initial: TillSnapshot = { shifts: [], entries: [] }): Cloud
       failures = times;
     },
     set(snapshot: TillSnapshot) {
-      shifts = snapshot.shifts.map((shift) => ({ ...shift }));
-      entries = snapshot.entries.map((entry) => ({ ...entry }));
+      book = emptyCloud(snapshot);
     },
     snapshot() {
-      return { shifts: shifts.map((shift) => ({ ...shift })), entries: entries.map((entry) => ({ ...entry })) };
+      return emptyCloud(book);
     },
     async fetchAll() {
       boom();
@@ -57,31 +65,41 @@ function memoryCloud(initial: TillSnapshot = { shifts: [], entries: [] }): Cloud
     },
     async upsertShift(shift: Shift) {
       boom();
-      shifts = [...shifts.filter((item) => item.id !== shift.id), { ...shift }];
+      book.shifts = [...(book.shifts ?? []).filter((item) => item.id !== shift.id), { ...shift }];
     },
     async deleteShift(id: string) {
       boom();
-      shifts = shifts.filter((item) => item.id !== id);
-      entries = entries.map((entry) => (entry.shiftId === id ? { ...entry, shiftId: null } : entry));
+      book.shifts = (book.shifts ?? []).filter((item) => item.id !== id);
+      book.entries = (book.entries ?? []).map((entry) => (entry.shiftId === id ? { ...entry, shiftId: null } : entry));
     },
     async upsertEntry(entry: TipEntry) {
       boom();
-      if (entry.shiftId && !shifts.some((item) => item.id === entry.shiftId)) throw new Error("shift missing");
-      entries = [...entries.filter((item) => item.id !== entry.id), { ...entry }];
+      if (entry.shiftId && !(book.shifts ?? []).some((item) => item.id === entry.shiftId)) throw new Error("shift missing");
+      book.entries = [...(book.entries ?? []).filter((item) => item.id !== entry.id), { ...entry }];
     },
     async deleteEntry(id: string) {
       boom();
-      entries = entries.filter((item) => item.id !== id);
+      book.entries = (book.entries ?? []).filter((item) => item.id !== id);
     },
     async replaceAll(snapshot: TillSnapshot) {
       boom();
-      shifts = snapshot.shifts.map((shift) => ({ ...shift }));
-      entries = snapshot.entries.map((entry) => ({ ...entry }));
+      book = emptyCloud(snapshot);
     },
     async clearAll() {
       boom();
-      shifts = [];
-      entries = [];
+      book = emptyCloud();
+    },
+    async replaceRules(rules: TipOutRule[]) {
+      boom();
+      book.tipOutRules = rules.map((rule) => ({ ...rule }));
+    },
+    async upsertDayPool(pool: DayPool) {
+      boom();
+      book.dayPools = [...(book.dayPools ?? []).filter((item) => item.id !== pool.id && item.date !== pool.date), { ...pool }];
+    },
+    async upsertPreferences(preferences: Preferences) {
+      boom();
+      book.preferences = { ...preferences };
     },
   };
 }
@@ -191,13 +209,18 @@ describe("synced repository", () => {
     await repo.flush();
     await repo.clearAll();
     await repo.flush();
-    expect(cloud.snapshot()).toEqual({ shifts: [], entries: [] });
+    expect(cloud.snapshot()).toEqual({ shifts: [], entries: [], tipOutRules: [], dayPools: [], preferences: null });
 
     const replacement: TillSnapshot = {
       shifts: [
         {
           id: "demo-shift",
-          ...shiftInput,
+          date: shiftInput.date,
+          startMinutes: shiftInput.startMinutes,
+          endMinutes: shiftInput.endMinutes,
+          role: shiftInput.role,
+          venue: shiftInput.venue,
+          notes: shiftInput.notes,
           createdAt: "2026-12-03T16:00:00.000Z",
           updatedAt: "2026-12-03T16:00:00.000Z",
         },

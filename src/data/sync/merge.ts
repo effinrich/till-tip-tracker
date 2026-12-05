@@ -1,4 +1,4 @@
-import type { Shift, TillSnapshot, TipEntry } from "@/data/types";
+import type { DayPool, Preferences, Shift, TillSnapshot, TipEntry, TipOutRule } from "@/data/types";
 
 export type MergeOptions = {
   /** When true, local rows missing from the remote book are dropped unless they are kept or pending. */
@@ -9,6 +9,10 @@ export type MergeOptions = {
   deletedEntryIds: string[];
   pendingShiftIds: string[];
   pendingEntryIds: string[];
+  pendingPoolIds?: string[];
+  deletedPoolIds?: string[];
+  rulesPending?: boolean;
+  preferencesPending?: boolean;
 };
 
 export function isNewer(left: string, right: string): boolean {
@@ -24,7 +28,13 @@ export function mergeBooks(local: TillSnapshot, remote: TillSnapshot, options: M
   const entries = mergeEntries(local.entries, remote.entries, options).map((entry) =>
     entry.shiftId && !shiftIds.has(entry.shiftId) ? { ...entry, shiftId: null } : entry,
   );
-  return { shifts, entries };
+  return {
+    shifts,
+    entries,
+    tipOutRules: mergeRules(local.tipOutRules ?? [], remote.tipOutRules ?? [], options),
+    dayPools: mergePools(local.dayPools ?? [], remote.dayPools ?? [], options),
+    preferences: mergePreferences(local.preferences ?? null, remote.preferences ?? null, options),
+  };
 }
 
 function mergeShifts(local: Shift[], remote: Shift[], options: MergeOptions): Shift[] {
@@ -82,5 +92,45 @@ function mergeEntries(local: TipEntry[], remote: TipEntry[], options: MergeOptio
     }
   }
 
+  return result;
+}
+
+function mergeRules(local: TipOutRule[], remote: TipOutRule[], options: MergeOptions): TipOutRule[] {
+  if (options.rulesPending) return local.map((rule) => ({ ...rule }));
+  return mergeByStamp(local, remote, options.dropLocalOnly);
+}
+
+function mergePools(local: DayPool[], remote: DayPool[], options: MergeOptions): DayPool[] {
+  return mergeByStamp(local, remote, options.dropLocalOnly, new Set(options.pendingPoolIds ?? []), new Set(options.deletedPoolIds ?? []));
+}
+
+function mergePreferences(local: Preferences | null, remote: Preferences | null, options: MergeOptions): Preferences | null {
+  if (options.preferencesPending && local?.updatedAt) return { ...local };
+  if (!local?.updatedAt) return remote?.updatedAt ? { ...remote } : null;
+  if (!remote?.updatedAt) return options.dropLocalOnly ? null : { ...local };
+  return isNewer(local.updatedAt, remote.updatedAt) ? { ...local } : { ...remote };
+}
+
+function mergeByStamp<T extends { id: string; updatedAt: string }>(
+  local: T[],
+  remote: T[],
+  dropLocalOnly: boolean,
+  pending: Set<string> = new Set(),
+  deleted: Set<string> = new Set(),
+): T[] {
+  const localById = new Map(local.map((item) => [item.id, item]));
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const remoteItem of remote) {
+    if (deleted.has(remoteItem.id)) continue;
+    seen.add(remoteItem.id);
+    const localItem = localById.get(remoteItem.id);
+    if (localItem && (pending.has(remoteItem.id) || isNewer(localItem.updatedAt, remoteItem.updatedAt))) result.push({ ...localItem });
+    else result.push({ ...remoteItem });
+  }
+  for (const localItem of local) {
+    if (seen.has(localItem.id) || deleted.has(localItem.id)) continue;
+    if (pending.has(localItem.id) || !dropLocalOnly) result.push({ ...localItem });
+  }
   return result;
 }

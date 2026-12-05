@@ -2,22 +2,23 @@ import { router } from "expo-router";
 import { Text, View } from "react-native";
 
 import { compareShifts, summarizeShift } from "@/data/calculations";
-import { formatRangeLabel, startOfWeek, endOfWeek } from "@/data/dates";
-import { useEntries, useShifts } from "@/data/useTill";
+import { endOfWeek, formatRangeLabel, startOfWeek } from "@/data/dates";
+import { useEntries, usePreferences, useShifts } from "@/data/useTill";
 import { ShiftCard } from "@/components/figures";
 import { Button, EmptyState, Header, Screen } from "@/components/ui";
 
 export default function ShiftsScreen() {
   const shifts = useShifts();
   const entries = useEntries();
+  const weekStartsOn = usePreferences()?.weekStartsOn ?? 0;
   const now = new Date();
   const ordered = [...(shifts ?? [])].sort(compareShifts);
   const groups: { key: string; label: string; ids: string[] }[] = [];
   for (const shift of ordered) {
-    const key = startOfWeek(shift.date);
+    const key = startOfWeek(shift.date, weekStartsOn);
     const existing = groups.find((group) => group.key === key);
     if (existing) existing.ids.push(shift.id);
-    else groups.push({ key, label: formatRangeLabel(key, endOfWeek(shift.date)), ids: [shift.id] });
+    else groups.push({ key, label: formatRangeLabel(key, endOfWeek(shift.date, weekStartsOn)), ids: [shift.id] });
   }
 
   return (

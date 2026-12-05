@@ -2,8 +2,33 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { decodeBase64, encodeBase64 } from "@/data/base64";
 import type { CloudBook } from "@/data/sync/cloud";
-import type { TipEntry } from "@/data/types";
-import { entryFromRow, entryToRow, receiptPath, receiptToRow, shiftFromRow, shiftToRow, type EntryRow, type ReceiptRow, type ShiftRow } from "@/data/supabase/rows";
+import type { DayPool, Preferences, TipEntry, TipOutRule } from "@/data/types";
+import {
+  categoryFromRow,
+  categoryToRow,
+  entryFromRow,
+  entryToRow,
+  poolFromRow,
+  poolToRow,
+  preferencesFromRow,
+  preferencesToRow,
+  receiptPath,
+  receiptToRow,
+  ruleFromRow,
+  ruleToRow,
+  shiftFromRow,
+  shiftToRow,
+  tipOutFromRow,
+  tipOutToRow,
+  type CategorySaleRow,
+  type DayPoolRow,
+  type EntryRow,
+  type PreferencesRow,
+  type ReceiptRow,
+  type ShiftRow,
+  type TipOutRow,
+  type TipOutRuleRow,
+} from "@/data/supabase/rows";
 
 const BUCKET = "receipts";
 
@@ -15,6 +40,7 @@ export type QueryResult<T> = { data: T; error: QueryError };
  * tests pass a fake with the same chain.
  */
 export type TillSupabase = {
+  rpc(fn: string, args: Record<string, unknown>): Promise<QueryResult<unknown>>;
   from(table: string): TillQuery;
   storage: {
     from(bucket: string): {
@@ -48,6 +74,11 @@ export function createSupabaseBook(client: TillSupabase, userId: string, pageSiz
   return {
     async fetchAll(cached) {
       const shifts = await selectAll<ShiftRow>(client, "shifts", "*", "id", pageSize, "Could not load shifts.");
+      const categories = await selectAll<CategorySaleRow>(client, "shift_category_sales", "*", "id", pageSize, "Could not load category sales.");
+      const tipOuts = await selectAll<TipOutRow>(client, "shift_tip_outs", "*", "id", pageSize, "Could not load tip-outs.");
+      const rules = await selectAll<TipOutRuleRow>(client, "tip_out_rules", "*", "id", pageSize, "Could not load tip-out rules.");
+      const pools = await selectAll<DayPoolRow>(client, "day_pools", "*", "id", pageSize, "Could not load pooled days.");
+      const preferences = await selectAll<PreferencesRow>(client, "preferences", "*", "user_id", pageSize, "Could not load preferences.");
       const entries = await selectAll<EntryRow>(client, "tip_entries", "*", "id", pageSize, "Could not load checks.");
       const receipts = await selectAll<Pick<ReceiptRow, "entry_id" | "storage_path" | "updated_at">>(
         client,
@@ -71,13 +102,27 @@ export function createSupabaseBook(client: TillSupabase, userId: string, pageSiz
         const bytes = new Uint8Array(await downloaded.arrayBuffer());
         photos.set(receipt.entry_id, encodeBase64(bytes));
       }
+      const categoriesByShift = groupBy(categories.map(categoryFromRow), (row) => row.shiftId);
+      const tipOutsByShift = groupBy(tipOuts.map(tipOutFromRow), (row) => row.shiftId);
+      const preference = preferences[0] ? preferencesFromRow(preferences[0]) : null;
       return {
-        shifts: shifts.map(shiftFromRow),
+        shifts: shifts.map((row) => shiftFromRow(row, stripShift(categoriesByShift.get(row.id)), stripShift(tipOutsByShift.get(row.id)))),
         entries: entries.map((row) => entryFromRow(row, photos.get(row.id) ?? null)),
+        tipOutRules: rules.map(ruleFromRow),
+        dayPools: pools.map(poolFromRow),
+        preferences: preference,
       };
     },
     async upsertShift(shift) {
-      unwrap(await client.from("shifts").upsert(asRow(shiftToRow(shift, userId)), { onConflict: "id" }), "Could not save that shift.");
+      const stamp = shift.updatedAt;
+      unwrap(
+        await client.rpc("till_save_shift", {
+          shift: shiftToRow(shift, userId),
+          category_sales: (shift.categorySales ?? []).map((sale) => categoryToRow(sale, shift.id, userId, stamp)),
+          tip_outs: (shift.tipOuts ?? []).map((line) => tipOutToRow(line, shift.id, userId, stamp)),
+        }),
+        "Could not save that shift.",
+      );
     },
     async deleteShift(id) {
       const now = new Date().toISOString();
@@ -85,6 +130,7 @@ export function createSupabaseBook(client: TillSupabase, userId: string, pageSiz
         await client.from("tip_entries").update({ shift_id: null, updated_at: now }).eq("shift_id", id),
         "Could not detach checks from that shift.",
       );
+      await deleteShiftChildren(client, id);
       unwrap(await client.from("shifts").delete().eq("id", id), "Could not delete that shift.");
     },
     async upsertEntry(entry) {
@@ -108,11 +154,37 @@ export function createSupabaseBook(client: TillSupabase, userId: string, pageSiz
       }
       for (const shift of snapshot.shifts) await this.upsertShift(shift);
       for (const entry of snapshot.entries) await this.upsertEntry(entry);
+      await replaceRules(client, userId, snapshot.tipOutRules ?? []);
+      await replacePools(client, userId, snapshot.dayPools ?? []);
+      await replacePreferences(client, userId, snapshot.preferences ?? null);
     },
     async clearAll() {
       await removeFolder(client, userId);
       unwrap(await client.from("tip_entries").delete().eq("user_id", userId), "Could not clear checks.");
+      unwrap(await client.from("shift_tip_outs").delete().eq("user_id", userId), "Could not clear tip-outs.");
+      unwrap(await client.from("shift_category_sales").delete().eq("user_id", userId), "Could not clear category sales.");
       unwrap(await client.from("shifts").delete().eq("user_id", userId), "Could not clear shifts.");
+      unwrap(await client.from("tip_out_rules").delete().eq("user_id", userId), "Could not clear tip-out rules.");
+      unwrap(await client.from("day_pools").delete().eq("user_id", userId), "Could not clear pooled days.");
+      unwrap(await client.from("preferences").delete().eq("user_id", userId), "Could not clear preferences.");
+    },
+    async replaceRules(rules) {
+      await replaceRules(client, userId, rules);
+    },
+    async upsertDayPool(pool) {
+      const current = await selectAll<DayPoolRow>(client, "day_pools", "*", "id", pageSize, "Could not load pooled days.");
+      for (const row of current) {
+        if (asDateOnly(row.date) === pool.date && row.id !== pool.id) {
+          unwrap(await client.from("day_pools").delete().eq("id", row.id), "Could not replace that pooled day.");
+        }
+      }
+      unwrap(await client.from("day_pools").upsert(asRow(poolToRow(pool, userId)), { onConflict: "id" }), "Could not save that pooled day.");
+    },
+    async upsertPreferences(preferences) {
+      unwrap(
+        await client.from("preferences").upsert(asRow(preferencesToRow(preferences, userId)), { onConflict: "user_id" }),
+        "Could not save preferences.",
+      );
     },
   };
 }
@@ -187,4 +259,62 @@ function sameInstant(left: string, right: string): boolean {
   const a = Date.parse(left);
   const b = Date.parse(right);
   return !Number.isNaN(a) && a === b;
+}
+
+function asDateOnly(value: string): string {
+  return value.slice(0, 10);
+}
+
+function groupBy<T>(rows: T[], key: (row: T) => string): Map<string, T[]> {
+  const grouped = new Map<string, T[]>();
+  for (const row of rows) {
+    const id = key(row);
+    const list = grouped.get(id) ?? [];
+    list.push(row);
+    grouped.set(id, list);
+  }
+  return grouped;
+}
+
+function stripShift<T extends { shiftId: string }>(rows: T[] | undefined): Omit<T, "shiftId">[] {
+  return (rows ?? []).map((row) => {
+    const { shiftId: _shiftId, ...rest } = row;
+    return rest;
+  });
+}
+
+async function deleteShiftChildren(client: TillSupabase, shiftId: string): Promise<void> {
+  unwrap(await client.from("shift_tip_outs").delete().eq("shift_id", shiftId), "Could not clear tip-outs.");
+  unwrap(await client.from("shift_category_sales").delete().eq("shift_id", shiftId), "Could not clear category sales.");
+}
+
+async function replaceRules(client: TillSupabase, userId: string, rules: TipOutRule[]): Promise<void> {
+  unwrap(
+    await client.rpc("till_replace_tip_out_rules", {
+      rules: rules.map((rule) => ruleToRow(rule, userId)),
+    }),
+    "Could not save tip-out rules.",
+  );
+}
+
+async function replacePools(client: TillSupabase, userId: string, pools: DayPool[]): Promise<void> {
+  const current = await selectAll<DayPoolRow>(client, "day_pools", "*", "id", DEFAULT_PAGE, "Could not load pooled days.");
+  const next = new Set(pools.map((pool) => pool.id));
+  for (const pool of current) {
+    if (!next.has(pool.id)) unwrap(await client.from("day_pools").delete().eq("id", pool.id), "Could not remove a pooled day.");
+  }
+  for (const pool of pools) {
+    unwrap(await client.from("day_pools").upsert(asRow(poolToRow(pool, userId)), { onConflict: "id" }), "Could not save a pooled day.");
+  }
+}
+
+async function replacePreferences(client: TillSupabase, userId: string, preferences: Preferences | null): Promise<void> {
+  if (!preferences?.updatedAt) {
+    unwrap(await client.from("preferences").delete().eq("user_id", userId), "Could not clear preferences.");
+    return;
+  }
+  unwrap(
+    await client.from("preferences").upsert(asRow(preferencesToRow(preferences, userId)), { onConflict: "user_id" }),
+    "Could not save preferences.",
+  );
 }
