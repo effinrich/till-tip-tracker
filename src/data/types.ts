@@ -17,45 +17,56 @@ export function roleLabel(role: Role): string {
   return ROLES.find((item) => item.id === role)?.label ?? "Other";
 }
 
-/** Roles a server can tip out. Bartender and host are the usual rows; busser and support are the same shape. */
-export const TIP_OUT_ROLES = [
-  { id: "bartender", label: "Bartender" },
-  { id: "host", label: "Host" },
-  { id: "busser", label: "Busser" },
-  { id: "support", label: "Support" },
-] as const;
+export type TipOutKind = "percent" | "flat";
 
-export type TipOutRole = (typeof TIP_OUT_ROLES)[number]["id"];
+export type CategorySale = {
+  id: string;
+  category: string;
+  quantity: number | null;
+  salesCents: number;
+  sortOrder: number;
+};
 
-export function isTipOutRole(value: string): value is TipOutRole {
-  return TIP_OUT_ROLES.some((role) => role.id === value);
-}
-
-export function tipOutRoleLabel(role: TipOutRole): string {
-  return TIP_OUT_ROLES.find((item) => item.id === role)?.label ?? "Tip-out";
-}
-
-/** Drop unknown or empty rows when reading a book saved before tip-outs existed. */
-export function readTipOuts(value: unknown): TipOut[] {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set<string>();
-  const cleaned: TipOut[] = [];
-  for (const item of value) {
-    if (!item || typeof item !== "object") continue;
-    const role = (item as { role?: unknown }).role;
-    const amountCents = (item as { amountCents?: unknown }).amountCents;
-    if (typeof role !== "string" || !isTipOutRole(role)) continue;
-    if (typeof amountCents !== "number" || !Number.isInteger(amountCents) || amountCents <= 0 || amountCents > 10_000_000) continue;
-    if (seen.has(role)) continue;
-    seen.add(role);
-    cleaned.push({ role, amountCents });
-  }
-  return cleaned;
-}
-
-export type TipOut = {
-  role: TipOutRole;
+export type TipOutLine = {
+  id: string;
+  role: Role;
+  label: string;
+  kind: TipOutKind;
+  percentBps: number;
+  categories: string[];
+  basisCents: number;
   amountCents: number;
+  sortOrder: number;
+};
+
+export type TipOutRule = {
+  id: string;
+  role: Role;
+  label: string;
+  kind: TipOutKind;
+  percentBps: number;
+  categories: string[];
+  flatCents: number;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** One row per calendar day. When pooled, day and period totals use shareCents. */
+export type DayPool = {
+  id: string;
+  date: string;
+  pooled: boolean;
+  shareCents: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** weekStartsOn uses Date.getDay(): 0 is Sunday. rulesConfigured is false until the user saves rules. */
+export type Preferences = {
+  weekStartsOn: number;
+  rulesConfigured: boolean;
+  updatedAt: string;
 };
 
 export type Shift = {
@@ -66,9 +77,42 @@ export type Shift = {
   role: Role;
   venue: string;
   notes: string;
-  tipOuts: TipOut[];
+  netSalesCents?: number | null;
+  grossSalesCents?: number | null;
+  categorySales?: CategorySale[];
+  tipOuts?: TipOutLine[];
   createdAt: string;
   updatedAt: string;
+};
+
+export type CategorySaleInput = {
+  id?: string;
+  category: string;
+  quantity?: number | null;
+  salesCents: number;
+};
+
+export type TipOutInput = {
+  id?: string;
+  role: Role;
+  label: string;
+  kind: TipOutKind;
+  percentBps: number;
+  categories: string[];
+  basisCents: number;
+  amountCents: number;
+  sortOrder: number;
+};
+
+export type TipOutRuleInput = {
+  id?: string;
+  role: Role;
+  label: string;
+  kind: TipOutKind;
+  percentBps: number;
+  categories: string[];
+  flatCents: number;
+  sortOrder: number;
 };
 
 export type NewShift = {
@@ -78,23 +122,10 @@ export type NewShift = {
   role: Role;
   venue: string;
   notes: string;
-  tipOuts: TipOut[];
-};
-
-/** One calendar day. Pooled tips are a property of the day, shared by every shift on that date. */
-export type ServiceDay = {
-  id: string;
-  date: string;
-  pooled: boolean;
-  pooledShareCents: number;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type NewServiceDay = {
-  date: string;
-  pooled: boolean;
-  pooledShareCents: number;
+  netSalesCents?: number | null;
+  grossSalesCents?: number | null;
+  categorySales?: CategorySaleInput[];
+  tipOuts?: TipOutInput[];
 };
 
 export type TipEntry = {
@@ -129,5 +160,15 @@ export type NewTipEntry = {
 export type TillSnapshot = {
   shifts: Shift[];
   entries: TipEntry[];
-  days: ServiceDay[];
+  tipOutRules?: TipOutRule[];
+  dayPools?: DayPool[];
+  preferences?: Preferences | null;
 };
+
+export function dayPoolId(userId: string, date: string): string {
+  return `day:${userId}:${date}`;
+}
+
+export function defaultPreferences(): Preferences {
+  return { weekStartsOn: 0, rulesConfigured: false, updatedAt: "" };
+}

@@ -150,7 +150,7 @@ export function Field({
   );
 }
 
-export function Segmented<T extends string | number>({
+export function Segmented<T extends string>({
   value,
   options,
   onChange,

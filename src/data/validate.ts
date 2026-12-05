@@ -1,29 +1,8 @@
-import { isTipOutRole, type NewServiceDay, type NewShift, type NewTipEntry, type TipOut } from "@/data/types";
+import type { CategorySale, NewShift, NewTipEntry, Preferences, TipOutLine, TipOutRule } from "@/data/types";
 
-/** Matches tip_outs.amount_cents and service_days.pooled_share_cents. */
-const MAX_CENTS = 10_000_000;
+const MONEY_MAX = 100_000_000;
 
-export function cleanTipOuts(value: TipOut[] | undefined): TipOut[] {
-  const list = value ?? [];
-  const seen = new Set<string>();
-  const cleaned: TipOut[] = [];
-  for (const item of list) {
-    if (!item || !isTipOutRole(item.role)) {
-      throw new Error("Choose a tip-out role.");
-    }
-    if (!Number.isInteger(item.amountCents) || item.amountCents < 0 || item.amountCents > MAX_CENTS) {
-      throw new Error("Enter tip-out amounts as dollars and cents.");
-    }
-    if (seen.has(item.role)) {
-      throw new Error("Each tip-out role is listed once.");
-    }
-    seen.add(item.role);
-    if (item.amountCents > 0) cleaned.push({ role: item.role, amountCents: item.amountCents });
-  }
-  return cleaned;
-}
-
-export function assertShift(input: NewShift): TipOut[] {
+export function assertShift(input: NewShift): void {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
     throw new Error("Choose a valid shift date.");
   }
@@ -38,19 +17,47 @@ export function assertShift(input: NewShift): TipOut[] {
   if (input.venue.trim().length > 80) {
     throw new Error("Keep the venue name under 80 characters.");
   }
-  return cleanTipOuts(input.tipOuts);
+  for (const cents of [input.netSalesCents, input.grossSalesCents]) {
+    if (cents != null && (!Number.isInteger(cents) || cents < 0 || cents > 100_000_000)) {
+      throw new Error("Enter sales as positive dollars and cents.");
+    }
+  }
 }
 
-export function assertDay(input: NewServiceDay): void {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
-    throw new Error("Choose a valid date.");
-  }
-  if (!Number.isInteger(input.pooledShareCents) || input.pooledShareCents < 0 || input.pooledShareCents > MAX_CENTS) {
+export function assertPool(input: { date: string; shareCents: number }): void {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) throw new Error("Choose a valid day.");
+  if (!Number.isInteger(input.shareCents) || input.shareCents < 0 || input.shareCents > 100_000_000) {
     throw new Error("Enter the pooled share as dollars and cents.");
   }
-  if (typeof input.pooled !== "boolean") {
-    throw new Error("Choose whether this day is pooled.");
+}
+
+export function assertPreferences(input: Preferences): void {
+  if (!Number.isInteger(input.weekStartsOn) || input.weekStartsOn < 0 || input.weekStartsOn > 6) {
+    throw new Error("Choose a day for the start of the week.");
   }
+}
+
+export function assertShiftChildren(sales: CategorySale[], tipOuts: TipOutLine[]): void {
+  for (const sale of sales) {
+    if (sale.category.trim().length > 80) throw new Error("Keep each category name under 80 characters.");
+    assertMoney(sale.salesCents, "Enter category sales as dollars and cents.");
+  }
+  for (const line of tipOuts) {
+    if (JSON.stringify(line.categories).length > 500) throw new Error("That tip-out's category list is too long.");
+    assertMoney(line.basisCents, "Enter the tip-out sales as dollars and cents.");
+    assertMoney(line.amountCents, "Enter the tip-out as dollars and cents.");
+  }
+}
+
+export function assertTipOutRules(rules: TipOutRule[]): void {
+  for (const rule of rules) {
+    if (JSON.stringify(rule.categories).length > 500) throw new Error("That rule's category list is too long.");
+    assertMoney(rule.flatCents, "Enter the flat tip-out as dollars and cents.");
+  }
+}
+
+function assertMoney(cents: number, message: string): void {
+  if (!Number.isInteger(cents) || cents < 0 || cents > MONEY_MAX) throw new Error(message);
 }
 
 export function assertEntry(input: NewTipEntry): void {

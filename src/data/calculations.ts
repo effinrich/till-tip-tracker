@@ -1,75 +1,70 @@
-import { dateOverlapsRange, dayRange, endOfMonth, endOfWeek, localDateString, startOfMonth, startOfWeek, type TimeRange, type WeekStartsOn } from "@/data/dates";
+import { dayRange, eachDate, endOfMonth, endOfWeek, localDateString, rangesOverlap, startOfMonth, startOfWeek, type TimeRange } from "@/data/dates";
 import { tipRatio } from "@/data/money";
-import type { ServiceDay, Shift, TipEntryListItem, TipOut } from "@/data/types";
+import { tipOutTotal } from "@/data/tipOuts";
+import type { DayPool, Shift, TipEntryListItem } from "@/data/types";
+
+export type TakeHome = "net" | "share" | "mixed";
 
 export type Summary = {
-  /** Take-home tips: gross minus tip-out. Daily, weekly, and monthly totals use this. */
+  /** Take-home used by totals: net tips, a pooled share, or a mix of both. */
   tipCents: number;
   grossTipCents: number;
   tipOutCents: number;
-  pooledShareCents: number;
-  pooledDayCount: number;
   cashTipCents: number;
   cardTipCents: number;
   salesCents: number;
+  /** Gross tips divided by sales. */
   tipRate: number | null;
   checkCount: number;
   hours: number | null;
   hourlyCents: number | null;
+  takeHome: TakeHome;
 };
 
 export function entryTips(entry: { cashTipCents: number; cardTipCents: number }): number {
   return entry.cashTipCents + entry.cardTipCents;
 }
 
-export function tipOutTotal(tipOuts: TipOut[] | undefined): number {
-  return (tipOuts ?? []).reduce((sum, item) => sum + item.amountCents, 0);
-}
-
-type SummaryParts = {
-  grossTipCents: number;
-  tipOutCents: number;
-  pooledShareCents: number;
-  pooledDayCount: number;
-  cashTipCents: number;
-  cardTipCents: number;
-  salesCents: number;
-  checkCount: number;
-  hours: number | null;
-};
-
-function toSummary(parts: SummaryParts): Summary {
-  const net = parts.grossTipCents - parts.tipOutCents;
-  const safeHours = parts.hours != null && parts.hours > 0 ? parts.hours : null;
+export function summarize(entries: TipEntryListItem[], hours: number | null): Summary {
+  const tipCents = entries.reduce((sum, entry) => sum + entryTips(entry), 0);
+  const cashTipCents = entries.reduce((sum, entry) => sum + entry.cashTipCents, 0);
+  const cardTipCents = entries.reduce((sum, entry) => sum + entry.cardTipCents, 0);
+  const salesCents = entries.reduce((sum, entry) => sum + entry.salesCents, 0);
+  const safeHours = hours != null && hours > 0 ? hours : null;
   return {
-    tipCents: net,
-    grossTipCents: parts.grossTipCents,
-    tipOutCents: parts.tipOutCents,
-    pooledShareCents: parts.pooledShareCents,
-    pooledDayCount: parts.pooledDayCount,
-    cashTipCents: parts.cashTipCents,
-    cardTipCents: parts.cardTipCents,
-    salesCents: parts.salesCents,
-    tipRate: tipRatio(parts.grossTipCents, parts.salesCents),
-    checkCount: parts.checkCount,
+    tipCents,
+    grossTipCents: tipCents,
+    tipOutCents: 0,
+    cashTipCents,
+    cardTipCents,
+    salesCents,
+    tipRate: tipRatio(tipCents, salesCents),
+    checkCount: entries.length,
     hours: safeHours,
-    hourlyCents: safeHours ? Math.round(net / safeHours) : null,
+    hourlyCents: safeHours ? Math.round(tipCents / safeHours) : null,
+    takeHome: "net",
   };
 }
 
-export function summarize(entries: TipEntryListItem[], hours: number | null): Summary {
-  const grossTipCents = entries.reduce((sum, entry) => sum + entryTips(entry), 0);
-  return toSummary({
+function shiftMeetsRange(shift: Shift, range: TimeRange, now: Date): boolean {
+  const interval = shiftInterval(shift, now);
+  return interval.start.getTime() < range.end.getTime() && range.start.getTime() < interval.end.getTime();
+}
+
+function withTakeHome(base: Summary, tipOutCents: number, shareCents: number | null, takeHome: TakeHome): Summary {
+  const grossTipCents = base.grossTipCents;
+  const net = grossTipCents - tipOutCents;
+  const tipCents = shareCents ?? net;
+  const safeHours = base.hours != null && base.hours > 0 ? base.hours : null;
+  return {
+    ...base,
+    tipCents,
     grossTipCents,
-    tipOutCents: 0,
-    pooledShareCents: 0,
-    pooledDayCount: 0,
-    cashTipCents: entries.reduce((sum, entry) => sum + entry.cashTipCents, 0),
-    cardTipCents: entries.reduce((sum, entry) => sum + entry.cardTipCents, 0),
-    salesCents: entries.reduce((sum, entry) => sum + entry.salesCents, 0),
-    checkCount: entries.length,
-    hours,
-  });
+    tipOutCents,
+    tipRate: tipRatio(grossTipCents, base.salesCents),
+    hourlyCents: safeHours ? Math.round(tipCents / safeHours) : null,
+    takeHome,
+  };
 }
 
 export function shiftInterval(shift: Shift, now: Date): TimeRange {
@@ -108,7 +103,7 @@ export function entriesInRange(entries: TipEntryListItem[], range: TimeRange): T
   });
 }
 
-export function periodRange(mode: "day" | "week" | "month", cursor: string, weekStartsOn: WeekStartsOn = 0): TimeRange {
+export function periodRange(mode: "day" | "week" | "month", cursor: string, weekStartsOn = 0): TimeRange {
   if (mode === "day") return dayRange(cursor);
   if (mode === "week") {
     const start = dayRange(startOfWeek(cursor, weekStartsOn)).start;
@@ -125,62 +120,86 @@ export function hoursInRange(shifts: Shift[], range: TimeRange, now: Date): numb
   return hours > 0 ? hours : 0;
 }
 
-function shiftStartsInRange(shift: Shift, range: TimeRange): boolean {
-  const start = shiftInterval(shift, new Date(0)).start.getTime();
-  return start >= range.start.getTime() && start <= range.end.getTime();
-}
-
-/**
- * Range totals use net tips.
- * A pooled day contributes its share instead of check tips (sales and check count stay).
- * Tip-outs count on the shift whose start falls in the range, and still come out of a pooled share.
- */
-export function summarizeRange(entries: TipEntryListItem[], shifts: Shift[], range: TimeRange, now: Date, days: ServiceDay[] = []): Summary {
-  const included = entriesInRange(entries, range);
-  const pooledDays = days.filter((day) => day.pooled && dateOverlapsRange(day.date, range));
-  const pooledDates = new Set(pooledDays.map((day) => day.date));
-  let checkTipCents = 0;
+export function summarizeRange(
+  entries: TipEntryListItem[],
+  shifts: Shift[],
+  range: TimeRange,
+  now: Date,
+  pools: DayPool[] = [],
+): Summary {
+  if (range.end.getTime() < range.start.getTime()) {
+    return summarize([], null);
+  }
+  const dates = eachDate(localDateString(range.start), localDateString(range.end));
+  let grossTipCents = 0;
+  let tipOutCents = 0;
   let cashTipCents = 0;
   let cardTipCents = 0;
   let salesCents = 0;
-  for (const entry of included) {
-    salesCents += entry.salesCents;
-    if (pooledDates.has(localDateString(new Date(entry.occurredAt)))) continue;
-    checkTipCents += entryTips(entry);
-    cashTipCents += entry.cashTipCents;
-    cardTipCents += entry.cardTipCents;
+  let checkCount = 0;
+  let takeHomeCents = 0;
+  let pooledDays = 0;
+  let plainDays = 0;
+
+  for (const date of dates) {
+    const day = dayRange(date);
+    if (!rangesOverlap(day, range)) continue;
+    const intersection = {
+      start: new Date(Math.max(day.start.getTime(), range.start.getTime())),
+      end: new Date(Math.min(day.end.getTime(), range.end.getTime())),
+    };
+    const dayEntries = entriesInRange(entries, intersection);
+    const daySummary = summarize(dayEntries, null);
+    const dayShifts = shifts.filter((shift) => shift.date === date && shiftMeetsRange(shift, intersection, now));
+    const dayTipOut = dayShifts.reduce((sum, shift) => sum + tipOutTotal(shift.tipOuts), 0);
+    const pool = pools.find((item) => item.date === date && item.pooled);
+    const coversDay = range.start.getTime() <= day.start.getTime() && range.end.getTime() >= day.end.getTime();
+    grossTipCents += daySummary.grossTipCents;
+    tipOutCents += dayTipOut;
+    cashTipCents += daySummary.cashTipCents;
+    cardTipCents += daySummary.cardTipCents;
+    salesCents += daySummary.salesCents;
+    checkCount += daySummary.checkCount;
+    if (pool && coversDay) {
+      pooledDays += 1;
+      takeHomeCents += pool.shareCents;
+    } else {
+      const net = daySummary.grossTipCents - dayTipOut;
+      if (daySummary.checkCount > 0 || dayTipOut > 0 || dayShifts.length > 0) plainDays += 1;
+      takeHomeCents += net;
+    }
   }
-  const pooledShareCents = pooledDays.reduce((sum, day) => sum + day.pooledShareCents, 0);
-  const tipOutCents = shifts.filter((shift) => shiftStartsInRange(shift, range)).reduce((sum, shift) => sum + tipOutTotal(shift.tipOuts), 0);
+
   const hours = hoursInRange(shifts, range, now);
-  return toSummary({
-    grossTipCents: checkTipCents + pooledShareCents,
+  const takeHome: TakeHome = pooledDays > 0 && plainDays > 0 ? "mixed" : pooledDays > 0 ? "share" : "net";
+  const base = summarize([], hours > 0 ? hours : null);
+  return withTakeHome(
+    {
+      ...base,
+      grossTipCents,
+      cashTipCents,
+      cardTipCents,
+      salesCents,
+      checkCount,
+      tipRate: tipRatio(grossTipCents, salesCents),
+    },
     tipOutCents,
-    pooledShareCents,
-    pooledDayCount: pooledDays.length,
-    cashTipCents,
-    cardTipCents,
-    salesCents,
-    checkCount: included.length,
-    hours: hours > 0 ? hours : null,
-  });
+    takeHome === "net" ? null : takeHomeCents,
+    takeHome,
+  );
 }
 
 export function summarizeShift(entries: TipEntryListItem[], shift: Shift, now: Date): Summary {
   const included = entries.filter((entry) => entry.shiftId === shift.id);
   const base = summarize(included, shiftHours(shift, now));
-  const tipOutCents = tipOutTotal(shift.tipOuts);
-  return toSummary({
-    grossTipCents: base.grossTipCents,
-    tipOutCents,
-    pooledShareCents: 0,
-    pooledDayCount: 0,
-    cashTipCents: base.cashTipCents,
-    cardTipCents: base.cardTipCents,
-    salesCents: base.salesCents,
-    checkCount: base.checkCount,
-    hours: base.hours,
-  });
+  const netSales = shift.netSalesCents;
+  const salesCents = netSales != null && netSales > 0 ? netSales : base.salesCents;
+  return withTakeHome(
+    { ...base, salesCents, tipRate: tipRatio(base.grossTipCents, salesCents) },
+    tipOutTotal(shift.tipOuts),
+    null,
+    "net",
+  );
 }
 
 export function activeShift(shifts: Shift[], now: Date): Shift | null {

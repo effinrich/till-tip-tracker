@@ -2,44 +2,44 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
+import { DayPoolCard } from "@/components/DayPoolCard";
+import { BarChart, EntryRow } from "@/components/figures";
+import { Header, Screen, Segmented } from "@/components/ui";
 import { entriesInRange, percentDelta, periodRange, summarizeRange } from "@/data/calculations";
 import { addDays, addMonths, dayRange, eachDate, endOfMonth, endOfWeek, formatDayHeading, formatMonth, formatRangeLabel, formatWeekday, localDateString, startOfMonth, startOfWeek } from "@/data/dates";
 import { useDatabase } from "@/data/DatabaseProvider";
 import { formatMoney, formatPercent } from "@/data/money";
-import { useDays, useEntries, useShifts } from "@/data/useTill";
-import { DayPoolCard, PooledMark } from "@/components/DayPool";
-import { BarChart, EntryRow } from "@/components/figures";
-import { Header, Screen, Segmented } from "@/components/ui";
+import { useDayPools, useEntries, usePreferences, useShifts } from "@/data/useTill";
 
 type Mode = "day" | "week" | "month";
 
 export default function SummaryScreen() {
   const entries = useEntries();
   const shifts = useShifts();
-  const days = useDays();
-  const { weekStartsOn } = useDatabase();
+  const pools = useDayPools() ?? [];
+  const preferences = usePreferences();
+  const weekStartsOn = preferences?.weekStartsOn ?? 0;
+  const { run } = useDatabase();
   const now = new Date();
   const [mode, setMode] = useState<Mode>("week");
   const [cursor, setCursor] = useState(localDateString(now));
 
   const range = periodRange(mode, cursor, weekStartsOn);
-  const summary = entries && shifts && days ? summarizeRange(entries, shifts, range, now, days) : null;
+  const summary = entries && shifts ? summarizeRange(entries, shifts, range, now, pools) : null;
   const previousCursor = mode === "day" ? addDays(cursor, -1) : mode === "week" ? addDays(cursor, -7) : addMonths(cursor, -1);
-  const previous = entries && shifts && days ? summarizeRange(entries, shifts, periodRange(mode, previousCursor, weekStartsOn), now, days) : null;
+  const previous = entries && shifts ? summarizeRange(entries, shifts, periodRange(mode, previousCursor, weekStartsOn), now, pools) : null;
   const delta = summary && previous ? percentDelta(summary.tipCents, previous.tipCents) : null;
 
   const bars =
-    !entries || !days || mode === "day"
+    !entries || mode === "day"
       ? []
       : eachDate(mode === "week" ? startOfWeek(cursor, weekStartsOn) : startOfMonth(cursor), mode === "week" ? endOfWeek(cursor, weekStartsOn) : endOfMonth(cursor)).map((date) => {
-          const day = summarizeRange(entries, shifts ?? [], dayRange(date), now, days);
+          const day = summarizeRange(entries, shifts ?? [], dayRange(date), now, pools);
           return {
             key: date,
             label: mode === "week" ? formatWeekday(date) : String(Number(date.slice(8))),
             cents: day.tipCents,
             salesCents: day.salesCents,
-            tipOutCents: day.tipOutCents,
-            pooled: day.pooledDayCount > 0,
           };
         });
 
@@ -92,9 +92,9 @@ export default function SummaryScreen() {
 
       {summary ? (
         <View className="mt-5 flex-row flex-wrap gap-3">
-          <Stat label="Tips" value={formatMoney(summary.tipCents)} />
-          <Stat label="Gross" value={formatMoney(summary.grossTipCents)} />
-          <Stat label="Tip-out" value={formatMoney(summary.tipOutCents)} />
+          <Stat label={summary.takeHome === "share" ? "Share" : "Tips"} value={formatMoney(summary.tipCents)} />
+          {summary.tipOutCents > 0 || summary.grossTipCents !== summary.tipCents ? <Stat label="Gross" value={formatMoney(summary.grossTipCents)} /> : null}
+          {summary.tipOutCents > 0 ? <Stat label="Tip-out" value={formatMoney(summary.tipOutCents)} /> : null}
           <Stat label="Sales" value={formatMoney(summary.salesCents)} />
           <Stat label="Tip %" value={formatPercent(summary.tipRate)} />
           <Stat label="Hourly" value={summary.hourlyCents == null ? "—" : `${formatMoney(summary.hourlyCents)}/hr`} />
@@ -113,9 +113,13 @@ export default function SummaryScreen() {
         </View>
       ) : null}
 
-      {mode === "day" ? (
+      {mode === "day" && pools ? (
         <View className="mt-4">
-          <DayPoolCard date={cursor} />
+          <DayPoolCard
+            pooled={pools.some((pool) => pool.date === cursor && pool.pooled)}
+            shareCents={pools.find((pool) => pool.date === cursor)?.shareCents ?? 0}
+            onChange={(pooled, shareCents) => void run((repo) => repo.saveDayPool({ date: cursor, pooled, shareCents }))}
+          />
         </View>
       ) : null}
 
@@ -130,13 +134,10 @@ export default function SummaryScreen() {
         )
       ) : (
         bars
-          .filter((bar) => bar.cents !== 0 || bar.salesCents > 0 || bar.tipOutCents > 0 || bar.pooled)
+          .filter((bar) => bar.cents > 0 || bar.salesCents > 0)
           .map((bar) => (
-            <Pressable key={bar.key} onPress={() => { setMode("day"); setCursor(bar.key); }} className="flex-row items-center justify-between gap-3 border-b border-line py-3">
-              <View className="flex-1 flex-row items-center gap-2">
-                <Text className="font-outfit text-base text-ink">{formatDayHeading(bar.key)}</Text>
-                {bar.pooled ? <PooledMark /> : null}
-              </View>
+            <Pressable key={bar.key} onPress={() => { setMode("day"); setCursor(bar.key); }} className="flex-row items-center justify-between border-b border-line py-3">
+              <Text className="font-outfit text-base text-ink">{formatDayHeading(bar.key)}</Text>
               <Text className="font-outfit-semibold text-base text-ink">{formatMoney(bar.cents)}</Text>
             </Pressable>
           ))

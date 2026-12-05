@@ -2,18 +2,15 @@ import { router } from "expo-router";
 import { Text, View } from "react-native";
 
 import { compareShifts, summarizeShift } from "@/data/calculations";
-import { formatRangeLabel, startOfWeek, endOfWeek } from "@/data/dates";
-import { useDatabase } from "@/data/DatabaseProvider";
-import { useDays, useEntries, useShifts } from "@/data/useTill";
-import { isPooledDate } from "@/components/DayPool";
+import { endOfWeek, formatRangeLabel, startOfWeek } from "@/data/dates";
+import { useEntries, usePreferences, useShifts } from "@/data/useTill";
 import { ShiftCard } from "@/components/figures";
 import { Button, EmptyState, Header, Screen } from "@/components/ui";
 
 export default function ShiftsScreen() {
   const shifts = useShifts();
   const entries = useEntries();
-  const days = useDays();
-  const { weekStartsOn } = useDatabase();
+  const weekStartsOn = usePreferences()?.weekStartsOn ?? 0;
   const now = new Date();
   const ordered = [...(shifts ?? [])].sort(compareShifts);
   const groups: { key: string; label: string; ids: string[] }[] = [];
@@ -42,15 +39,7 @@ export default function ShiftsScreen() {
               {group.ids.map((id) => {
                 const shift = ordered.find((item) => item.id === id);
                 if (!shift || !entries) return null;
-                return (
-                  <ShiftCard
-                    key={id}
-                    shift={shift}
-                    pooled={isPooledDate(days, shift.date)}
-                    summary={summarizeShift(entries, shift, now)}
-                    onPress={() => router.push(`/shift/${shift.id}`)}
-                  />
-                );
+                return <ShiftCard key={id} shift={shift} summary={summarizeShift(entries, shift, now)} onPress={() => router.push(`/shift/${shift.id}`)} />;
               })}
             </View>
           ))}

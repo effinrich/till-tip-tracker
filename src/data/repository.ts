@@ -1,4 +1,6 @@
-import type { NewServiceDay, NewShift, NewTipEntry, ServiceDay, Shift, TipEntry, TipEntryListItem, TillSnapshot } from "@/data/types";
+import type { DayPool, NewShift, NewTipEntry, Preferences, Shift, TipEntry, TipEntryListItem, TipOutRule, TipOutRuleInput, TillSnapshot } from "@/data/types";
+
+export type ShiftReviewEntry = Omit<NewTipEntry, "shiftId">;
 
 /**
  * Persistence boundary for Till.
@@ -11,11 +13,9 @@ export interface TillRepository {
   listShifts(): Promise<Shift[]>;
   getShift(id: string): Promise<Shift | null>;
   createShift(input: NewShift): Promise<Shift>;
+  createShiftWithEntry(input: NewShift, entry: ShiftReviewEntry): Promise<{ shift: Shift; entry: TipEntry }>;
   updateShift(id: string, input: NewShift): Promise<Shift>;
   deleteShift(id: string): Promise<void>;
-  listDays(): Promise<ServiceDay[]>;
-  getDay(date: string): Promise<ServiceDay | null>;
-  saveDay(input: NewServiceDay): Promise<ServiceDay>;
   listEntries(): Promise<TipEntryListItem[]>;
   getEntry(id: string): Promise<TipEntry | null>;
   createEntry(input: NewTipEntry): Promise<TipEntry>;
@@ -23,4 +23,10 @@ export interface TillRepository {
   deleteEntry(id: string): Promise<void>;
   replaceAll(snapshot: TillSnapshot): Promise<void>;
   clearAll(): Promise<void>;
+  listTipOutRules(): Promise<TipOutRule[]>;
+  saveTipOutRules(rules: TipOutRuleInput[]): Promise<TipOutRule[]>;
+  listDayPools(): Promise<DayPool[]>;
+  saveDayPool(input: { date: string; pooled: boolean; shareCents: number }): Promise<DayPool>;
+  getPreferences(): Promise<Preferences>;
+  savePreferences(input: { weekStartsOn?: number; rulesConfigured?: boolean }): Promise<Preferences>;
 }

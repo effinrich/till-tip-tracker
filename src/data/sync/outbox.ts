@@ -3,7 +3,9 @@ export type OutboxOp =
   | { kind: "delete-shift"; shiftId: string }
   | { kind: "upsert-entry"; entryId: string }
   | { kind: "delete-entry"; entryId: string }
-  | { kind: "upsert-day"; date: string }
+  | { kind: "upsert-pool"; poolId: string }
+  | { kind: "replace-rules" }
+  | { kind: "upsert-preferences" }
   | { kind: "replace-all" }
   | { kind: "clear-all" };
 
@@ -23,6 +25,8 @@ export function enqueue(outbox: OutboxOp[], op: OutboxOp): OutboxOp[] {
 export function recordId(op: OutboxOp): string | null {
   if (op.kind === "upsert-shift" || op.kind === "delete-shift") return `shift:${op.shiftId}`;
   if (op.kind === "upsert-entry" || op.kind === "delete-entry") return `entry:${op.entryId}`;
-  if (op.kind === "upsert-day") return `day:${op.date}`;
+  if (op.kind === "upsert-pool") return `pool:${op.poolId}`;
+  if (op.kind === "replace-rules") return "rules";
+  if (op.kind === "upsert-preferences") return "preferences";
   return null;
 }

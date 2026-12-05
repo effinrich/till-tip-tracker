@@ -33,22 +33,9 @@ function query(rows: Map<string, Row>, primaryKey: string, onDelete?: (id: strin
       };
       return page;
     },
-    upsert(payload: Row, options?: { onConflict?: string }): Promise<QueryResult<null>> {
-      const conflict = (options?.onConflict ?? primaryKey).split(",").map((column) => column.trim());
-      let matchedKey: string | null = null;
-      for (const [key, row] of rows) {
-        if (conflict.every((column) => row[column] === payload[column])) {
-          matchedKey = key;
-          break;
-        }
-      }
-      if (matchedKey != null) {
-        const previous = rows.get(matchedKey);
-        rows.delete(matchedKey);
-        rows.set(String(payload[primaryKey] ?? matchedKey), { ...previous, ...payload });
-        return Promise.resolve({ data: null, error: null });
-      }
-      rows.set(String(payload[primaryKey]), { ...payload });
+    upsert(payload: Row): Promise<QueryResult<null>> {
+      const id = String(payload[primaryKey]);
+      rows.set(id, { ...rows.get(id), ...payload });
       return Promise.resolve({ data: null, error: null });
     },
     update(payload: Row) {
@@ -85,33 +72,64 @@ function fakeClient() {
   const tables: Record<string, Map<string, Row>> = {
     shifts: new Map(),
     tip_entries: new Map(),
-    tip_outs: new Map(),
-    service_days: new Map(),
     receipts: new Map(),
+    shift_category_sales: new Map(),
+    shift_tip_outs: new Map(),
+    tip_out_rules: new Map(),
+    day_pools: new Map(),
+    preferences: new Map(),
   };
-  const keys: Record<string, string> = { shifts: "id", tip_entries: "id", tip_outs: "id", service_days: "id", receipts: "entry_id" };
+  const keys: Record<string, string> = {
+    shifts: "id",
+    tip_entries: "id",
+    receipts: "entry_id",
+    shift_category_sales: "id",
+    shift_tip_outs: "id",
+    tip_out_rules: "id",
+    day_pools: "id",
+    preferences: "user_id",
+  };
   const files = new Map<string, Uint8Array>();
   const removals: string[][] = [];
   let downloads = 0;
   const client: TillSupabase = {
+    async rpc(fn, args) {
+      if (fn === "till_save_shift") {
+        const shift = args.shift as Row;
+        const id = String(shift.id);
+        tables.shifts.set(id, { ...tables.shifts.get(id), ...shift });
+        for (const [key, row] of tables.shift_category_sales) {
+          if (row.shift_id === id) tables.shift_category_sales.delete(key);
+        }
+        for (const [key, row] of tables.shift_tip_outs) {
+          if (row.shift_id === id) tables.shift_tip_outs.delete(key);
+        }
+        for (const sale of (args.category_sales as Row[] | undefined) ?? []) {
+          tables.shift_category_sales.set(String(sale.id), { ...sale });
+        }
+        for (const line of (args.tip_outs as Row[] | undefined) ?? []) {
+          tables.shift_tip_outs.set(String(line.id), { ...line });
+        }
+        return { data: null, error: null };
+      }
+      if (fn === "till_replace_tip_out_rules") {
+        const next = (args.rules as Row[] | undefined) ?? [];
+        const userId = String(next[0]?.user_id ?? "");
+        for (const [key, row] of tables.tip_out_rules) {
+          if (!userId || row.user_id === userId) tables.tip_out_rules.delete(key);
+        }
+        if (!userId) tables.tip_out_rules.clear();
+        for (const rule of next) tables.tip_out_rules.set(String(rule.id), { ...rule });
+        return { data: null, error: null };
+      }
+      return { data: null, error: { message: `Unknown function ${fn}` } };
+    },
     from(table: string) {
       const rows = tables[table];
       const key = keys[table];
       if (!rows || !key) throw new Error(`Unknown table ${table}`);
       const onDelete = table === "tip_entries" ? (id: string) => tables.receipts.delete(id) : undefined;
       return query(rows, key, onDelete);
-    },
-    async rpc(fn: string, args: Record<string, unknown>) {
-      if (fn !== "till_save_shift") return { data: null, error: { message: `Unknown function ${fn}` } };
-      const shift = args.p_shift as Row;
-      const tipOuts = Array.isArray(args.p_tip_outs) ? (args.p_tip_outs as Row[]) : [];
-      const shiftId = String(shift.id);
-      tables.shifts.set(shiftId, { ...tables.shifts.get(shiftId), ...shift });
-      for (const [id, row] of [...tables.tip_outs]) {
-        if (row.shift_id === shiftId) tables.tip_outs.delete(id);
-      }
-      for (const tipOut of tipOuts) tables.tip_outs.set(String(tipOut.id), { ...tipOut });
-      return { data: null, error: null };
     },
     storage: {
       from() {
@@ -155,10 +173,6 @@ const shift: Shift = {
   role: "server",
   venue: "The Copper Tap",
   notes: "",
-  tipOuts: [
-    { role: "bartender", amountCents: 2000 },
-    { role: "host", amountCents: 800 },
-  ],
   createdAt: "2026-12-03T16:00:00.000Z",
   updatedAt: "2026-12-03T16:00:00.000Z",
 };
@@ -195,36 +209,6 @@ describe("supabase book", () => {
     const loaded = await book.fetchAll();
     expect(loaded.entries[0]?.receiptBase64).toBe(photo);
     expect(loaded.shifts[0]?.venue).toBe("The Copper Tap");
-    expect(loaded.shifts[0]?.tipOuts).toEqual([
-      { role: "bartender", amountCents: 2000 },
-      { role: "host", amountCents: 800 },
-    ]);
-    expect(tables.tip_outs.get("shift-1:bartender")?.user_id).toBe("user_2abc");
-
-    await book.upsertDay({
-      id: "user_2abc:2026-12-03",
-      date: "2026-12-03",
-      pooled: true,
-      pooledShareCents: 6400,
-      createdAt: "2026-12-03T16:00:00.000Z",
-      updatedAt: "2026-12-03T16:00:00.000Z",
-    });
-    const withDay = await book.fetchAll(loaded);
-    expect(withDay.days[0]?.pooled).toBe(true);
-    expect(withDay.days[0]?.pooledShareCents).toBe(6400);
-
-    await book.upsertDay({
-      id: "replacement-day",
-      date: "2026-12-03",
-      pooled: true,
-      pooledShareCents: 3200,
-      createdAt: "2026-12-03T16:00:00.000Z",
-      updatedAt: "2026-12-03T18:00:00.000Z",
-    });
-    const replaced = await book.fetchAll(withDay);
-    expect(replaced.days).toHaveLength(1);
-    expect(replaced.days[0]?.id).toBe("replacement-day");
-    expect(replaced.days[0]?.pooledShareCents).toBe(3200);
   });
 
   it("removes the photo when the check is saved without one, and clears the account", async () => {
@@ -238,7 +222,7 @@ describe("supabase book", () => {
 
     await book.upsertEntry(check(encodeBase64(new Uint8Array([9]))));
     await book.clearAll();
-    expect(await book.fetchAll()).toEqual({ shifts: [], entries: [], days: [] });
+    expect(await book.fetchAll()).toEqual({ shifts: [], entries: [], tipOutRules: [], dayPools: [], preferences: null });
     expect(files.size).toBe(0);
   });
 

@@ -1,6 +1,6 @@
 import { addDays, localDateString, startOfWeek, toIso } from "@/data/dates";
 import { createId } from "@/data/ids";
-import type { NewTipEntry, Role, ServiceDay, Shift, TillSnapshot, TipEntry, TipOut } from "@/data/types";
+import type { NewTipEntry, Role, Shift, TillSnapshot, TipEntry } from "@/data/types";
 
 type CheckTemplate = {
   plus: number;
@@ -107,22 +107,14 @@ export function buildDemo(now = new Date()): TillSnapshot {
     const nowMinutes = now.getHours() * 60 + now.getMinutes();
     const start = isToday ? Math.max(0, nowMinutes - 5 * 60) : pattern.start;
     const created = toIso(day, start);
-    const role = isToday ? "server" : pattern.role;
-    const tipOuts: TipOut[] = role === "server"
-      ? [
-          { role: "bartender", amountCents: 2000 },
-          { role: "host", amountCents: 1000 },
-        ]
-      : [];
     const shift: Shift = {
       id: createId(),
       date: day,
       startMinutes: start,
       endMinutes: isToday ? null : pattern.end,
-      role,
+      role: isToday ? "server" : pattern.role,
       venue: isToday ? "The Copper Tap" : pattern.venue,
       notes: "",
-      tipOuts,
       ...stamp(created),
     };
     shifts.push(shift);
@@ -135,19 +127,5 @@ export function buildDemo(now = new Date()): TillSnapshot {
     index += 1;
   }
 
-  const opening = shifts[0];
-  const days: ServiceDay[] = opening
-    ? [
-        {
-          id: createId(),
-          date: opening.date,
-          pooled: true,
-          pooledShareCents: 18000,
-          createdAt: opening.createdAt,
-          updatedAt: opening.updatedAt,
-        },
-      ]
-    : [];
-
-  return { shifts, entries, days };
+  return { shifts, entries };
 }

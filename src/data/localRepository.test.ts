@@ -10,7 +10,6 @@ const input: NewShift = {
   role: "bartender",
   venue: "Halden Room",
   notes: "",
-  tipOuts: [{ role: "host", amountCents: 500 }],
 };
 
 function storage() {
@@ -32,7 +31,6 @@ function legacyShift(): Shift {
     role: "server",
     venue: "The Copper Tap",
     notes: "",
-    tipOuts: [],
     createdAt: "2026-12-01T10:00:00.000Z",
     updatedAt: "2026-12-01T10:00:00.000Z",
   };
@@ -58,42 +56,54 @@ describe("memory book", () => {
     expect(claimed.shifts.map((shift) => shift.id)).toEqual(["legacy-shift"]);
     expect(await book.repoFor("user_ada").listShifts()).toHaveLength(1);
     expect(await book.repoFor("user_ben").listShifts()).toEqual([]);
-    expect(await book.adoptLegacy("user_ben")).toEqual({ shifts: [], entries: [], days: [] });
+    expect(await book.adoptLegacy("user_ben")).toEqual({ shifts: [], entries: [] });
   });
 
-  it("keeps tip-outs and a pooled day, and reads a shift saved before tip-outs", async () => {
+  it("keeps a shift's tip-out, category sales, rules, and a pooled day, and still reads an old book", async () => {
     const disk = storage();
-    disk.setItem(
-      "till.v1",
-      JSON.stringify({
-        shifts: [
-          {
-            id: "old",
-            date: "2026-12-02",
-            startMinutes: 600,
-            endMinutes: 900,
-            role: "server",
-            venue: "The Copper Tap",
-            notes: "",
-            createdAt: "2026-12-02T10:00:00.000Z",
-            updatedAt: "2026-12-02T10:00:00.000Z",
-            userId: "user_ada",
-          },
-        ],
-        entries: [],
-      }),
-    );
+    disk.setItem("till.v1", JSON.stringify({ shifts: [legacyShift()], entries: [] }));
     const book = createMemoryBook(disk);
     const ada = book.repoFor("user_ada");
+    await book.adoptLegacy("user_ada");
     expect((await ada.listShifts())[0]?.tipOuts).toEqual([]);
-    await ada.updateShift("old", { ...input, date: "2026-12-02", tipOuts: [{ role: "bartender", amountCents: 1200 }] });
-    expect((await ada.listShifts())[0]?.tipOuts).toEqual([{ role: "bartender", amountCents: 1200 }]);
-    const day = await ada.saveDay({ date: "2026-12-02", pooled: true, pooledShareCents: 4500 });
-    expect(day.pooled).toBe(true);
-    expect(await ada.listDays()).toEqual([day]);
-    expect(await book.getWeekStartsOn("user_ada")).toBe(0);
-    await book.setWeekStartsOn("user_ada", 1);
-    expect(await book.getWeekStartsOn("user_ada")).toBe(1);
-    expect(await book.getWeekStartsOn("user_ben")).toBe(0);
+    expect(await ada.getPreferences()).toEqual({ weekStartsOn: 0, rulesConfigured: false, updatedAt: "" });
+
+    const saved = await ada.saveTipOutRules([
+      { role: "host", label: "Host", kind: "percent", percentBps: 200, categories: ["Appetizers", "Entree"], flatCents: 0, sortOrder: 0 },
+    ]);
+    const shift = await ada.createShift({
+      ...input,
+      netSalesCents: 114100,
+      categorySales: [{ category: "Appetizers", salesCents: 10900 }],
+      tipOuts: [{ role: "host", label: "Host", kind: "percent", percentBps: 200, categories: ["Appetizers"], basisCents: 0, amountCents: 0, sortOrder: 0 }],
+    });
+    expect(shift.tipOuts?.[0]?.amountCents).toBe(218);
+    expect(shift.netSalesCents).toBe(114100);
+    await ada.saveDayPool({ date: "2026-12-03", pooled: true, shareCents: 5000 });
+    await ada.savePreferences({ weekStartsOn: 0 });
+
+    const reloaded = createMemoryBook(disk).repoFor("user_ada");
+    expect((await reloaded.listShifts())[0]?.categorySales?.[0]?.category).toBe("Appetizers");
+    expect((await reloaded.listTipOutRules()).map((rule) => rule.id)).toEqual(saved.map((rule) => rule.id));
+    expect(await reloaded.listDayPools()).toMatchObject([{ date: "2026-12-03", pooled: true, shareCents: 5000 }]);
+    expect((await reloaded.getPreferences()).weekStartsOn).toBe(0);
+    expect((await reloaded.getPreferences()).rulesConfigured).toBe(true);
+  });
+
+  it("does not keep a shift when the review check is invalid", async () => {
+    const book = createMemoryBook(storage());
+    const ada = book.repoFor("user_ada");
+    await expect(
+      ada.createShiftWithEntry(input, {
+        occurredAt: "2026-12-03T20:00:00.000Z",
+        salesCents: 0,
+        cashTipCents: 0,
+        cardTipCents: 0,
+        notes: "",
+        ocrText: null,
+        receiptBase64: null,
+      }),
+    ).rejects.toThrow(/sale or a tip/);
+    expect(await ada.listShifts()).toEqual([]);
   });
 });

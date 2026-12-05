@@ -3,13 +3,13 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { Text, View } from "react-native";
 
+import { DayPoolCard } from "@/components/DayPoolCard";
 import { activeShift, latestShift, summarizeRange, summarizeShift } from "@/data/calculations";
 import { dayRange, formatClock, formatHours, formatLongDate, fromIso, localDateString, toIso } from "@/data/dates";
 import { useDatabase } from "@/data/DatabaseProvider";
 import { buildDemo } from "@/data/seed";
-import { useDays, useEntries, useShifts } from "@/data/useTill";
+import { useDayPools, useEntries, useShifts } from "@/data/useTill";
 import { roleLabel, type Shift } from "@/data/types";
-import { DayPoolCard, isPooledDate } from "@/components/DayPool";
 import { CloseoutFigures, closeoutPlainText, EntryRow } from "@/components/figures";
 import { DateStepper, TimeStepper } from "@/components/Pickers";
 import { Button, Card, EmptyState, Header, IconButton, Screen, Segmented } from "@/components/ui";
@@ -21,7 +21,7 @@ export default function TodayScreen() {
   const today = localDateString(now);
   const shifts = useShifts();
   const entries = useEntries();
-  const days = useDays();
+  const pools = useDayPools() ?? [];
   const { run } = useDatabase();
   const [mode, setMode] = useState<Mode>("today");
   const [copied, setCopied] = useState(false);
@@ -37,7 +37,7 @@ export default function TodayScreen() {
 
   const rangeStart = new Date(toIso(startDate, startMinutes));
   const rangeEnd = new Date(toIso(endDate, endMinutes));
-  const summary = !entries || !shifts || !days
+  const summary = !entries || !shifts
     ? null
     : mode === "shift"
       ? shift
@@ -46,8 +46,8 @@ export default function TodayScreen() {
       : mode === "range"
         ? rangeEnd.getTime() < rangeStart.getTime()
           ? null
-          : summarizeRange(entries, shifts, { start: rangeStart, end: rangeEnd }, now, days)
-        : summarizeRange(entries, shifts, dayRange(today), now, days);
+          : summarizeRange(entries, shifts, { start: rangeStart, end: rangeEnd }, now, pools)
+        : summarizeRange(entries, shifts, dayRange(today), now, pools);
 
   const listed = !entries
     ? []
@@ -82,7 +82,7 @@ export default function TodayScreen() {
     }
   }
 
-  if (!entries || !shifts || !days) {
+  if (!entries || !shifts) {
     return (
       <Screen>
         <Header eyebrow="Till" title={formatLongDate(now)} />
@@ -91,8 +91,7 @@ export default function TodayScreen() {
     );
   }
 
-  const recordedDay = days.some((day) => day.pooled || day.pooledShareCents > 0);
-  const empty = entries.length === 0 && shifts.length === 0 && !recordedDay;
+  const empty = entries.length === 0 && shifts.length === 0;
 
   return (
     <Screen>
@@ -136,7 +135,7 @@ export default function TodayScreen() {
             {mode === "shift" && !shift ? (
               <Text className="font-outfit text-base text-mute">Start a shift to see this total.</Text>
             ) : summary ? (
-              <CloseoutFigures summary={summary} label={mode === "today" ? "Total tip out for today" : mode === "shift" ? "This shift" : "Selected range"} />
+              <CloseoutFigures summary={summary} label={mode === "today" ? "Today's tip out" : mode === "shift" ? "This shift" : "Selected range"} />
             ) : (
               <Text className="font-outfit text-base text-mute">The end of the range is before the start.</Text>
             )}
@@ -158,10 +157,12 @@ export default function TodayScreen() {
               </View>
             ) : null}
           </Card>
-          {mode === "today" ? <DayPoolCard date={today} /> : null}
-          {mode === "shift" && shift ? <DayPoolCard date={shift.date} /> : null}
-          {mode === "shift" && shift && isPooledDate(days, shift.date) ? (
-            <Text className="font-outfit text-sm leading-5 text-mute">This shift still shows its own checks. The day total uses your pooled share.</Text>
+          {mode === "today" ? (
+            <DayPoolCard
+              pooled={pools.some((pool) => pool.date === today && pool.pooled)}
+              shareCents={pools.find((pool) => pool.date === today)?.shareCents ?? 0}
+              onChange={(pooled, shareCents) => void run((repo) => repo.saveDayPool({ date: today, pooled, shareCents }))}
+            />
           ) : null}
           <View className="flex-row gap-3">
             <View className="flex-1">
